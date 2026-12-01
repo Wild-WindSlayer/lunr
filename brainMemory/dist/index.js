@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MemoryDB } from './db.js';
 import { LLMClient } from './llm.js';
-import { ENCODE_SYSTEM_PROMPT, encodeUserPrompt, EXTRACT_CUES_SYSTEM_PROMPT, CONSOLIDATE_SYSTEM_PROMPT, consolidateUserPrompt, REVISION_SYSTEM_PROMPT, revisionUserPrompt, } from './prompts.js';
+import { encodeMessages, cueMessages, consolidateMessages, revisionMessages, } from './prompts.js';
 import { EpisodeSchema, SemanticFactSchema, RevisionResultSchema, } from './types.js';
 const EncodeResultSchema = z.object({
     worthRemembering: z.boolean(),
@@ -47,18 +47,18 @@ export class BrainMemory {
         if (input.messages.length === 0)
             return undefined;
         // 1. 先判断这条对话是否值得记
-        const raw = await this.llm.chatJSON(ENCODE_SYSTEM_PROMPT, encodeUserPrompt(input.messages));
+        const raw = await this.llm.chatJSON(encodeMessages(input.messages));
         const result = EncodeResultSchema.parse(raw);
         if (!result.worthRemembering)
             return undefined;
         const now = Date.now();
         // 2. 找候选旧记忆（同 session，线索重叠），尝试重构合并
-        const cues = await this.extractCues(input.messages.map(m => m.text).join(' '));
+        const cues = await this.extractCues(input.messages);
         const candidates = this.db.queryByTags(dedupe([...cues.cues, ...cues.entities]))
             .filter(e => e.sessionId === input.sessionId && e.status !== 'cold')
             .slice(0, 5);
         if (candidates.length > 0) {
-            const revRaw = await this.llm.chatJSON(REVISION_SYSTEM_PROMPT, revisionUserPrompt(input.messages, candidates.map(e => ({
+            const revRaw = await this.llm.chatJSON(revisionMessages(input.messages, candidates.map(e => ({
                 id: e.id, summary: e.sceneSummary, cueTags: e.cueTags, version: e.version,
             }))));
             const revParsed = RevisionResultSchema.safeParse(revRaw);
@@ -120,7 +120,7 @@ export class BrainMemory {
     }
     /** v1 核心：线索唤起。图联想优先 → 标签匹配 → 权重排序 */
     async recall(input) {
-        const cues = await this.extractCues(input.text);
+        const cues = await this.extractCues([{ role: 'user', text: input.text }]);
         const results = [];
         const seen = new Set();
         // 1. 语义图联想：从线索实体出发，沿边 BFS（一跳 + 二跳）
@@ -182,7 +182,7 @@ export class BrainMemory {
         for (const group of groups) {
             if (group.length < 1)
                 continue;
-            const raw = await this.llm.chatJSON(CONSOLIDATE_SYSTEM_PROMPT, consolidateUserPrompt(group.map(e => ({
+            const raw = await this.llm.chatJSON(consolidateMessages(group.map(e => ({
                 id: e.id, summary: e.sceneSummary, entities: e.entities,
             }))));
             const parsed = ConsolidateResultSchema.safeParse(raw);
@@ -298,10 +298,11 @@ export class BrainMemory {
     async history(episodeId) {
         return this.db.auditFor(episodeId);
     }
-    async extractCues(text) {
-        const raw = await this.llm.chatJSON(EXTRACT_CUES_SYSTEM_PROMPT, text);
+    async extractCues(messages) {
+        const raw = await this.llm.chatJSON(cueMessages(messages));
         const parsed = CueResultSchema.safeParse(raw);
-        return parsed.success ? parsed.data : { cues: [text], entities: [] };
+        const fallback = messages.map(m => m.text);
+        return parsed.success ? parsed.data : { cues: fallback, entities: [] };
     }
     currentWeight(e, now = Date.now()) {
         const days = (now - e.lastActivate) / DAY_MS;

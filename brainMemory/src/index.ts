@@ -3,10 +3,7 @@ import { z } from 'zod'
 import { MemoryDB } from './db.js'
 import { LLMClient } from './llm.js'
 import {
-  ENCODE_SYSTEM_PROMPT, encodeUserPrompt,
-  EXTRACT_CUES_SYSTEM_PROMPT,
-  CONSOLIDATE_SYSTEM_PROMPT, consolidateUserPrompt,
-  REVISION_SYSTEM_PROMPT, revisionUserPrompt,
+  encodeMessages, cueMessages, consolidateMessages, revisionMessages,
 } from './prompts.js'
 import {
   EpisodeSchema, SemanticFactSchema, RevisionResultSchema,
@@ -69,25 +66,21 @@ export class BrainMemory {
     if (input.messages.length === 0) return undefined
 
     // 1. 先判断这条对话是否值得记
-    const raw = await this.llm.chatJSON<unknown>(
-      ENCODE_SYSTEM_PROMPT,
-      encodeUserPrompt(input.messages),
-    )
+    const raw = await this.llm.chatJSON<unknown>(encodeMessages(input.messages))
     const result = EncodeResultSchema.parse(raw)
     if (!result.worthRemembering) return undefined
 
     const now = Date.now()
 
     // 2. 找候选旧记忆（同 session，线索重叠），尝试重构合并
-    const cues = await this.extractCues(input.messages.map(m => m.text).join(' '))
+    const cues = await this.extractCues(input.messages)
     const candidates = this.db.queryByTags(dedupe([...cues.cues, ...cues.entities]))
       .filter(e => e.sessionId === input.sessionId && e.status !== 'cold')
       .slice(0, 5)
 
     if (candidates.length > 0) {
       const revRaw = await this.llm.chatJSON<unknown>(
-        REVISION_SYSTEM_PROMPT,
-        revisionUserPrompt(input.messages, candidates.map(e => ({
+        revisionMessages(input.messages, candidates.map(e => ({
           id: e.id, summary: e.sceneSummary, cueTags: e.cueTags, version: e.version,
         }))),
       )
@@ -163,7 +156,7 @@ export class BrainMemory {
 
   /** v1 核心：线索唤起。图联想优先 → 标签匹配 → 权重排序 */
   async recall(input: RecallInput): Promise<RecalledMemory[]> {
-    const cues = await this.extractCues(input.text)
+    const cues = await this.extractCues([{ role: 'user', text: input.text }])
     const results: RecalledMemory[] = []
     const seen = new Set<string>()
 
@@ -230,8 +223,7 @@ export class BrainMemory {
     for (const group of groups) {
       if (group.length < 1) continue
       const raw = await this.llm.chatJSON<unknown>(
-        CONSOLIDATE_SYSTEM_PROMPT,
-        consolidateUserPrompt(group.map(e => ({
+        consolidateMessages(group.map(e => ({
           id: e.id, summary: e.sceneSummary, entities: e.entities,
         }))),
       )
@@ -359,10 +351,11 @@ export class BrainMemory {
     return this.db.auditFor(episodeId)
   }
 
-  private async extractCues(text: string): Promise<CueResult> {
-    const raw = await this.llm.chatJSON<unknown>(EXTRACT_CUES_SYSTEM_PROMPT, text)
+  private async extractCues(messages: Array<{ role: 'user' | 'assistant'; text: string }>): Promise<CueResult> {
+    const raw = await this.llm.chatJSON<unknown>(cueMessages(messages))
     const parsed = CueResultSchema.safeParse(raw)
-    return parsed.success ? parsed.data : { cues: [text], entities: [] }
+    const fallback = messages.map(m => m.text)
+    return parsed.success ? parsed.data : { cues: fallback, entities: [] }
   }
 
   private currentWeight(e: Episode, now = Date.now()): number {

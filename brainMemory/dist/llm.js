@@ -7,8 +7,8 @@ export class LLMClient {
         this.baseURL = (config.baseURL ?? 'https://api.deepseek.com').replace(/\/$/, '');
         this.model = config.model;
     }
-    /** 裸调用，OpenAI 兼容 /chat/completions，JSON mode */
-    async chatJSON(system, user, signal) {
+    /** 裸调用，OpenAI 兼容 /chat/completions，JSON mode。直接传结构化消息数组，保留顺序与角色 */
+    async chatJSON(messages, signal) {
         const response = await fetch(`${this.baseURL}/chat/completions`, {
             method: 'POST',
             headers: {
@@ -17,10 +17,7 @@ export class LLMClient {
             },
             body: JSON.stringify({
                 model: this.model,
-                messages: [
-                    { role: 'system', content: system },
-                    { role: 'user', content: user },
-                ],
+                messages,
                 response_format: { type: 'json_object' },
                 temperature: 0.2,
                 stream: false,

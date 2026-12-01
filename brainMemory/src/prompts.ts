@@ -1,3 +1,5 @@
+import type { ChatMessage } from './llm.js'
+
 export const ENCODE_SYSTEM_PROMPT = `You are the hippocampal encoder of a brain-inspired memory system.
 Extract ONE structured episodic memory from a conversation turn.
 
@@ -15,11 +17,16 @@ Rules:
 - Keep sceneSummary under 120 Chinese characters (or 2 English sentences).
 - cueTags should be 2-6 short strings, not full sentences.`
 
-export function encodeUserPrompt(messages: Array<{ role: 'user' | 'assistant'; text: string }>): string {
-  const transcript = messages
-    .map(m => `[${m.role.toUpperCase()}] ${m.text}`)
-    .join('\n')
-  return `Conversation turn:\n${transcript}`
+/** 保留对话顺序与角色，直接作为消息数组传入；不再拼成单个字符串 */
+export function encodeMessages(messages: Array<{ role: 'user' | 'assistant'; text: string }>): ChatMessage[] {
+  return [
+    { role: 'system', content: ENCODE_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: 'Extract one episodic memory from this conversation turn:',
+    },
+    ...messages.map(m => ({ role: m.role, content: m.text })),
+  ]
 }
 
 export const EXTRACT_CUES_SYSTEM_PROMPT = `You extract retrieval cues and entities from a user message for a memory system.
@@ -31,6 +38,15 @@ Rules:
 - Output ONLY the JSON object.
 - If the message is a vague reference (e.g. "那个医院"), include likely related cues from context if obvious, but do not invent specifics.
 - Prefer concrete nouns over verbs.`
+
+/** 线索抽取：保留每条消息的角色与顺序，让 LLM 看清对话结构 */
+export function cueMessages(messages: Array<{ role: 'user' | 'assistant'; text: string }>): ChatMessage[] {
+  return [
+    { role: 'system', content: EXTRACT_CUES_SYSTEM_PROMPT },
+    { role: 'user', content: 'Extract retrieval cues from this conversation:' },
+    ...messages.map(m => ({ role: m.role, content: m.text })),
+  ]
+}
 
 export const CONSOLIDATE_SYSTEM_PROMPT = `You are the neocortical consolidation module of a brain-inspired memory system.
 Given several episodic memories about the same topic, extract durable semantic facts.
@@ -49,11 +65,14 @@ Rules:
 - Merge duplicate facts. If two episodes conflict, prefer the one with higher weight and note lower confidence.
 - Do NOT invent facts not supported by the episodes.`
 
-export function consolidateUserPrompt(episodes: Array<{ id: string; summary: string; entities: string[] }>): string {
+export function consolidateMessages(episodes: Array<{ id: string; summary: string; entities: string[] }>): ChatMessage[] {
   const list = episodes
     .map((e, i) => `${i + 1}. [${e.id}] ${e.summary}  entities: ${e.entities.join(', ')}`)
     .join('\n')
-  return `Episodic memories to consolidate:\n${list}`
+  return [
+    { role: 'system', content: CONSOLIDATE_SYSTEM_PROMPT },
+    { role: 'user', content: `Episodic memories to consolidate:\n${list}` },
+  ]
 }
 
 export const REVISION_SYSTEM_PROMPT = `You are the memory reconstruction module of a brain-inspired memory system.
@@ -77,13 +96,17 @@ Rules:
 - If the user merely mentions the same person in a different situation, that is NOT a revision.
 - Keep mergedSummary under 150 Chinese characters (or 3 English sentences).`
 
-export function revisionUserPrompt(
+export function revisionMessages(
   messages: Array<{ role: 'user' | 'assistant'; text: string }>,
   candidates: Array<{ id: string; summary: string; cueTags: string[]; version: number }>,
-): string {
-  const transcript = messages.map(m => `[${m.role.toUpperCase()}] ${m.text}`).join('\n')
+): ChatMessage[] {
   const list = candidates
     .map((e, i) => `${i + 1}. [${e.id}] (v${e.version}) ${e.summary}  cues: ${e.cueTags.join(', ')}`)
     .join('\n')
-  return `New conversation turn:\n${transcript}\n\nCandidate existing memories:\n${list}`
+  return [
+    { role: 'system', content: REVISION_SYSTEM_PROMPT },
+    { role: 'user', content: 'New conversation turn:' },
+    ...messages.map(m => ({ role: m.role, content: m.text })),
+    { role: 'user', content: `Candidate existing memories:\n${list}` },
+  ]
 }

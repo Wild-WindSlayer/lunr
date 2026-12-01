@@ -16,8 +16,9 @@ globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit): Promis
   const body = JSON.parse((init?.body as string) ?? '{}') as {
     messages?: Array<{ role: string; content: string }>
   }
-  const system = body.messages?.[0]?.content ?? ''
-  const user = body.messages?.[1]?.content ?? ''
+  const system = body.messages?.find(m => m.role === 'system')?.content ?? ''
+  // 所有非 system 消息拼起来做关键词判断（mock 只需要关键词，真实 LLM 看到的是结构化数组）
+  const user = body.messages?.filter(m => m.role !== 'system').map(m => m.content).join(' ') ?? ''
 
   let result: unknown
   if (system.includes('hippocampal encoder')) {
