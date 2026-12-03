@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MemoryDB } from './db.js';
 import { LLMClient } from './llm.js';
-import { encodeMessages, cueMessages, consolidateMessages, revisionMessages, } from './prompts.js';
+import { encodeMessages, cueMessages, consolidateMessages, revisionMessages, globalConsolidationMessages, } from './prompts.js';
 import { EpisodeSchema, SemanticFactSchema, RevisionResultSchema, } from './types.js';
 const EncodeResultSchema = z.object({
     worthRemembering: z.boolean(),
@@ -52,11 +52,10 @@ export class BrainMemory {
         if (!result.worthRemembering)
             return undefined;
         const now = Date.now();
-        // 2. 找候选旧记忆（同 session，线索重叠），尝试重构合并
+        // 2. 找候选旧记忆（同 session，BM25F 加权检索），尝试重构合并
         const cues = await this.extractCues(input.messages);
-        const candidates = this.db.queryByTags(dedupe([...cues.cues, ...cues.entities]))
-            .filter(e => e.sessionId === input.sessionId && e.status !== 'cold')
-            .slice(0, 5);
+        const candidates = this.db.queryByBM25(dedupe([...cues.cues, ...cues.entities]), 5)
+            .filter(e => e.sessionId === input.sessionId);
         if (candidates.length > 0) {
             const revRaw = await this.llm.chatJSON(revisionMessages(input.messages, candidates.map(e => ({
                 id: e.id, summary: e.sceneSummary, cueTags: e.cueTags, version: e.version,
@@ -123,10 +122,10 @@ export class BrainMemory {
         const cues = await this.extractCues([{ role: 'user', text: input.text }]);
         const results = [];
         const seen = new Set();
-        // 1. 语义图联想：从线索实体出发，沿边 BFS（一跳 + 二跳）
+        // 1. 语义图联想：从线索实体出发的扩散激活（多轮迭代 + 衰减 + 阈值截断）
         const graphNodes = new Set([...cues.cues, ...cues.entities]);
-        const neighbors = this.graphExpand(graphNodes, 2);
-        for (const { node, distance, strength } of neighbors) {
+        const activated = this.spreadActivation(graphNodes);
+        for (const { node, distance, strength, path } of activated) {
             const facts = this.db.allFacts().filter(f => f.subject === node || f.object === node || f.sourceEpisodes.some(id => graphNodes.has(id)));
             for (const fact of facts) {
                 if (seen.has(fact.id))
@@ -136,12 +135,12 @@ export class BrainMemory {
                     fact,
                     relevance: round(fact.confidence * strength * Math.exp(-distance * 0.5)),
                     reason: 'graph-association',
-                    path: [node, fact.subject, fact.object],
+                    path: [...(path ?? [node]), fact.subject, fact.object],
                 });
             }
         }
         // 2. 情景记忆标签检索
-        const allCues = dedupe([...cues.cues, ...cues.entities, ...neighbors.map(n => n.node)]);
+        const allCues = dedupe([...cues.cues, ...cues.entities, ...activated.map(n => n.node)]);
         const episodes = input.sessionId
             ? this.db.queryByTags(allCues).filter(e => e.sessionId === input.sessionId)
             : this.db.queryByTags(allCues);
@@ -168,84 +167,116 @@ export class BrainMemory {
         const budget = input.maxTokens ?? 800;
         return truncateToBudget(results, budget);
     }
-    /** v2 + v3：离线巩固。高权重情景 → 语义事实，同 subject+predicate 不同 object 触发冲突记录 */
+    /**
+     * 两阶段巩固（对标海马→皮层的局部绑定 + 全局整合）：
+     * 阶段1 局部：实体重叠的 episode 分组，LLM 提炼局部事实，标记 consolidated。
+     * 阶段2 全局：以所有已巩固 episode 为输入，LLM 找跨场景关联（实体不重叠但隐含相关），
+     *              把散落的孤岛连成以"用户"为枢纽的连通图。
+     */
     async consolidate() {
         const candidates = this.db.allEpisodes('active')
             .filter(e => this.currentWeight(e) >= 0.5 && !this.isConsolidated(e.id))
             .slice(0, 20);
-        if (candidates.length === 0)
-            return { migrated: 0, conflicts: 0 };
-        // 按实体重叠粗分组
-        const groups = groupByEntityOverlap(candidates);
         let migrated = 0;
         let conflicts = 0;
-        for (const group of groups) {
-            if (group.length < 1)
-                continue;
-            const raw = await this.llm.chatJSON(consolidateMessages(group.map(e => ({
-                id: e.id, summary: e.sceneSummary, entities: e.entities,
-            }))));
-            const parsed = ConsolidateResultSchema.safeParse(raw);
-            if (!parsed.success)
-                continue;
-            const result = parsed.data;
-            for (const f of result.facts) {
-                const now = Date.now();
-                const existing = this.db.findFact(f.subject, f.predicate);
-                if (existing && existing.object !== f.object) {
-                    // 冲突：同 subject+predicate，object 不同 → 记录冲突，不自动覆盖
-                    const conflict = {
-                        id: randomUUID(),
-                        factId: existing.id,
-                        subject: f.subject,
-                        predicate: f.predicate,
-                        existingObject: existing.object,
-                        proposedObject: f.object,
-                        existingConfidence: existing.confidence,
-                        proposedConfidence: f.confidence,
-                        status: 'pending',
-                        resolution: null,
-                        createdAt: now,
-                        resolvedAt: null,
-                    };
-                    this.db.insertConflict(conflict);
-                    conflicts += 1;
+        // ===== 阶段1：局部巩固 =====
+        if (candidates.length > 0) {
+            const groups = groupByEntityOverlap(candidates);
+            for (const group of groups) {
+                if (group.length < 1)
                     continue;
+                const raw = await this.llm.chatJSON(consolidateMessages(group.map(e => ({
+                    id: e.id, summary: e.sceneSummary, entities: e.entities,
+                }))));
+                const parsed = ConsolidateResultSchema.safeParse(raw);
+                if (!parsed.success)
+                    continue;
+                conflicts += await this.persistFacts(parsed.data);
+                for (const ep of group) {
+                    ep.status = 'consolidated';
+                    this.db.updateEpisode(ep);
+                    this.db.appendAudit(ep.id, ep.replayCount + 1, 'consolidated', 'local consolidation');
+                    migrated += 1;
                 }
-                if (existing) {
-                    // 同事实：合并来源，更新置信度
-                    existing.sourceEpisodes = dedupe([...existing.sourceEpisodes, ...f.sourceEpisodes]);
-                    existing.confidence = round(Math.max(existing.confidence, f.confidence));
-                    existing.updatedAt = now;
-                    this.db.updateFact(existing);
-                }
-                else {
-                    const fact = {
-                        id: randomUUID(),
-                        subject: f.subject,
-                        predicate: f.predicate,
-                        object: f.object,
-                        confidence: f.confidence,
-                        sourceEpisodes: f.sourceEpisodes,
-                        createdAt: now,
-                        updatedAt: now,
-                    };
-                    SemanticFactSchema.parse(fact);
-                    this.db.insertFact(fact);
-                }
-                this.db.upsertEdge({
-                    from: f.subject, to: f.object, relation: f.predicate,
-                    weight: f.confidence, createdAt: now,
-                });
-            }
-            for (const ep of group) {
-                ep.status = 'consolidated';
-                this.db.updateEpisode(ep);
-                this.db.appendAudit(ep.id, ep.replayCount + 1, 'consolidated', 'migrated to semantic network');
-                migrated += 1;
             }
         }
-        return { migrated, conflicts };
+        // ===== 阶段2：全局整合 =====
+        const globalFacts = await this.globalConsolidation();
+        return { migrated, conflicts, globalFacts };
+    }
+    /** 阶段2：跨场景整合。以所有已巩固 episode 为输入，找实体不重叠的隐含关联 */
+    async globalConsolidation() {
+        const consolidated = this.db.allEpisodes('consolidated');
+        if (consolidated.length < 2)
+            return 0;
+        // 收集已有事实，避免重复提炼
+        const existingFacts = this.db.allFacts().map(f => ({
+            subject: f.subject, predicate: f.predicate, object: f.object,
+        }));
+        const raw = await this.llm.chatJSON(globalConsolidationMessages(consolidated.map(e => ({ id: e.id, summary: e.sceneSummary, entities: e.entities })), existingFacts));
+        const parsed = ConsolidateResultSchema.safeParse(raw);
+        if (!parsed.success)
+            return 0;
+        // 只接受 sourceEpisodes >= 2 的跨场景事实（确保真的是跨场景关联）
+        const crossScene = {
+            facts: parsed.data.facts.filter(f => new Set(f.sourceEpisodes).size >= 2),
+        };
+        if (crossScene.facts.length === 0)
+            return 0;
+        await this.persistFacts(crossScene);
+        return crossScene.facts.length;
+    }
+    /** 持久化一批语义事实：冲突检测 / 同事实合并 / 新事实插入 + 写边。返回冲突数 */
+    async persistFacts(result) {
+        let conflicts = 0;
+        for (const f of result.facts) {
+            const now = Date.now();
+            const existing = this.db.findFact(f.subject, f.predicate);
+            if (existing && existing.object !== f.object) {
+                const conflict = {
+                    id: randomUUID(),
+                    factId: existing.id,
+                    subject: f.subject,
+                    predicate: f.predicate,
+                    existingObject: existing.object,
+                    proposedObject: f.object,
+                    existingConfidence: existing.confidence,
+                    proposedConfidence: f.confidence,
+                    status: 'pending',
+                    resolution: null,
+                    createdAt: now,
+                    resolvedAt: null,
+                };
+                this.db.insertConflict(conflict);
+                conflicts += 1;
+                continue;
+            }
+            if (existing) {
+                existing.sourceEpisodes = dedupe([...existing.sourceEpisodes, ...f.sourceEpisodes]);
+                existing.confidence = round(Math.max(existing.confidence, f.confidence));
+                existing.updatedAt = now;
+                this.db.updateFact(existing);
+            }
+            else {
+                const fact = {
+                    id: randomUUID(),
+                    subject: f.subject,
+                    predicate: f.predicate,
+                    object: f.object,
+                    confidence: f.confidence,
+                    sourceEpisodes: f.sourceEpisodes,
+                    createdAt: now,
+                    updatedAt: now,
+                };
+                SemanticFactSchema.parse(fact);
+                this.db.insertFact(fact);
+            }
+            this.db.upsertEdge({
+                from: f.subject, to: f.object, relation: f.predicate,
+                weight: f.confidence, createdAt: now,
+            });
+        }
+        return conflicts;
     }
     /** v3：列出冲突记录 */
     async conflicts(status) {
@@ -315,29 +346,69 @@ export class BrainMemory {
         const row = this.db.db.prepare('SELECT consolidated FROM episodes WHERE id = ?').get(id);
         return row?.consolidated === 1;
     }
-    graphExpand(seeds, maxDepth) {
-        const visited = new Map();
-        let frontier = [...seeds].map(s => ({ node: s, distance: 0, strength: 1 }));
-        for (const f of frontier)
-            visited.set(f.node, { distance: 0, strength: 1 });
-        for (let depth = 1; depth <= maxDepth; depth++) {
-            const next = [];
-            for (const f of frontier) {
-                for (const edge of this.db.neighbors(f.node)) {
-                    const neighbor = edge.from === f.node ? edge.to : edge.from;
-                    if (visited.has(neighbor))
+    /**
+     * 扩散激活（Spreading Activation）：认知科学中的语义记忆检索模型。
+     * 从种子节点注入激活，沿边按权重逐轮扩散，每轮衰减，低于阈值的节点停止扩散；
+     * 一个节点可被多条路径激活，取最大值（认知模型中突触强度不简单线性叠加）。
+     * 迭代到收敛（所有节点激活变化 < epsilon）或达到 maxIterations。
+     */
+    spreadActivation(seeds) {
+        const DECAY = 0.6; // 每跳激活衰减系数
+        const THRESHOLD = 0.05; // 低于此激活值不再扩散
+        const MAX_ITERATIONS = 4;
+        const EPSILON = 0.01; // 收敛判定：最大激活变化
+        // activation: 节点当前激活强度；distance: 首次被激活的跳数；path: 首次激活路径
+        const activation = new Map();
+        const distance = new Map();
+        const firstPath = new Map();
+        for (const seed of seeds) {
+            activation.set(seed, 1);
+            distance.set(seed, 0);
+            firstPath.set(seed, [seed]);
+        }
+        for (let iter = 1; iter <= MAX_ITERATIONS; iter++) {
+            const delta = new Map();
+            const pathUpdate = new Map();
+            for (const [node, a] of activation) {
+                if (a < THRESHOLD)
+                    continue;
+                for (const edge of this.db.neighbors(node)) {
+                    const neighbor = edge.from === node ? edge.to : edge.from;
+                    if (seeds.has(neighbor))
                         continue;
-                    const strength = f.strength * edge.weight;
-                    const item = { node: neighbor, distance: depth, strength };
-                    visited.set(neighbor, { distance: depth, strength });
-                    next.push(item);
+                    const spread = a * edge.weight * DECAY;
+                    if (spread < THRESHOLD)
+                        continue;
+                    // 取最大值而非累加：多条路径激活同一节点时，最强路径决定激活强度
+                    const current = Math.max(activation.get(neighbor) ?? 0, delta.get(neighbor) ?? 0);
+                    if (spread > current) {
+                        delta.set(neighbor, spread);
+                        pathUpdate.set(neighbor, [...(firstPath.get(node) ?? [node]), neighbor]);
+                    }
                 }
             }
-            frontier = next;
+            let maxChange = 0;
+            for (const [node, spread] of delta) {
+                const current = activation.get(node) ?? 0;
+                const next = Math.max(current, spread);
+                maxChange = Math.max(maxChange, next - current);
+                activation.set(node, next);
+                if (!distance.has(node)) {
+                    distance.set(node, iter);
+                    firstPath.set(node, pathUpdate.get(node) ?? [node]);
+                }
+            }
+            if (maxChange < EPSILON)
+                break;
         }
-        return [...visited.entries()]
-            .filter(([node]) => !seeds.has(node))
-            .map(([node, v]) => ({ node, ...v }));
+        return [...activation.entries()]
+            .filter(([node, a]) => !seeds.has(node) && a >= THRESHOLD)
+            .map(([node, a]) => ({
+            node,
+            distance: distance.get(node) ?? 1,
+            strength: round(a),
+            path: firstPath.get(node),
+        }));
     }
 }
 function dedupe(arr) {

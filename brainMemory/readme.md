@@ -4,6 +4,7 @@
 
 - [readme.md](readme.md) — 设计原理、架构总览、落地路线、公开 API（本文件）
 - [docs/flow.md](docs/flow.md) — **引擎流程：输入时做了什么，输出时做了什么**（推荐先读）
+- [docs/data-model.md](docs/data-model.md) — **数据模型与关键概念**：sessionId 语义、一轮对话约束、消息数组结构、所有字段含义、常见误区
 
 ## 结论先说
 
@@ -15,7 +16,7 @@
 
 | 原大纲 | 本实现 | 理由 |
 |---|---|---|
-| Neo4j / DGraph 图数据库 | SQLite 边表 + 内存 BFS | 零额外依赖，几千节点毫秒级遍历 |
+| Neo4j / DGraph 图数据库 | SQLite 边表 + 内存扩散激活 | 零额外依赖，几千节点毫秒级遍历 |
 | LangGraph 节点编排 | 独立 Node 库的五个方法 | 不绑定任何 agent 框架 |
 | 权重衰减（概念公式） | `w = base × (1+emotion×k) × (1+ln(1+replay)) × exp(-λ×Δt)` | 写具体，可调参 |
 | 跑在某种 agent 框架上 | **零框架依赖**，只依赖 `zod` + `node:sqlite` | 可独立验证，宿主只是可选适配层 |
@@ -99,7 +100,7 @@
 
 ## 4. 语义概念网络｜对标：大脑新皮层语义网络
 
-载体：**SQLite 边表 + 内存 BFS**（原大纲的 Neo4j / DGraph 会增加部署负担，本实现不用）
+载体：**SQLite 边表 + 内存扩散激活（Spreading Activation）**（原大纲的 Neo4j / DGraph 会增加部署负担，本实现不用）
 
 节点：实体、概念、属性
 边：关系，边上带权重（突触连接强度）
@@ -191,7 +192,7 @@ w = base × (1 + emotion × k_emotion) × (1 + ln(1 + replay)) × exp(-λ × Δt
 
 1. **v1 ✅ 完成**：`encode` + `recall` 闭环。情景事件表（SQLite）+ 权重衰减字段 + 标签检索 + LLM 编码器 + 审计表。
 2. **v2 ✅ 完成**：离线巩固任务，自动提炼语义事实，写入语义表；`decay()` 冷归档。
-3. **v3 ✅ 完成**：概念图联想遍历（SQLite 边表 + BFS）+ 语义事实冲突检测与决议（`conflicts()` / `resolveConflict()`）。
+3. **v3 ✅ 完成**：概念图联想——扩散激活（SQLite 边表 + 多轮迭代/衰减/阈值截断）+ 语义事实冲突检测与决议（`conflicts()` / `resolveConflict()`）。
 4. **v4 ⚠️ 部分**：记忆重构合并已实现（`encode()` 自动判断合并，版本链 + 审计 + 旧版本不召回）；**多模态线索、向量兜底、程序记忆未做**。
 
 # 公开 API（v1）

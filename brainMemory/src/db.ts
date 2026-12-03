@@ -72,6 +72,34 @@ CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id);
 CREATE INDEX IF NOT EXISTS idx_audit_episode ON audit(episode_id);
 CREATE INDEX IF NOT EXISTS idx_conflicts_status ON conflicts(status);
 CREATE INDEX IF NOT EXISTS idx_facts_lookup ON facts(subject, predicate);
+
+-- FTS5 全文索引（外部内容模式），用于候选记忆的 BM25F 检索。
+-- scene_summary / entities / cue_tags 分别作为独立列，可用 bm25() 的权重参数实现 BM25F。
+CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+  scene_summary,
+  entities,
+  cue_tags,
+  content='episodes',
+  content_rowid='rowid'
+);
+
+-- 同步 trigger：INSERT / UPDATE / DELETE 时维护 FTS 索引
+CREATE TRIGGER IF NOT EXISTS episodes_ai AFTER INSERT ON episodes BEGIN
+  INSERT INTO episodes_fts(rowid, scene_summary, entities, cue_tags)
+  VALUES (new.rowid, new.scene_summary, new.entities, new.cue_tags);
+END;
+
+CREATE TRIGGER IF NOT EXISTS episodes_ad AFTER DELETE ON episodes BEGIN
+  INSERT INTO episodes_fts(episodes_fts, rowid, scene_summary, entities, cue_tags)
+  VALUES ('delete', old.rowid, old.scene_summary, old.entities, old.cue_tags);
+END;
+
+CREATE TRIGGER IF NOT EXISTS episodes_au AFTER UPDATE ON episodes BEGIN
+  INSERT INTO episodes_fts(episodes_fts, rowid, scene_summary, entities, cue_tags)
+  VALUES ('delete', old.rowid, old.scene_summary, old.entities, old.cue_tags);
+  INSERT INTO episodes_fts(rowid, scene_summary, entities, cue_tags)
+  VALUES (new.rowid, new.scene_summary, new.entities, new.cue_tags);
+END;
 `
 
 type Row = Record<string, unknown>
@@ -195,6 +223,29 @@ export class MemoryDB {
     const rows = status
       ? this.db.prepare('SELECT * FROM episodes WHERE status = ?').all(status)
       : this.db.prepare('SELECT * FROM episodes').all()
+    return (rows as Row[]).map(toEpisode)
+  }
+
+  /**
+   * BM25F 检索：用 FTS5 的 bm25() 对多字段加权打分。
+   * 权重：cue_tags 最高（LLM 归一化的检索线索），entities 次之，scene_summary 最低。
+   * 中文用 unicode61 按字分词，故把标签拼成空格分隔的 token 串；调用方应传 LLM 抽好的标签。
+   */
+  queryByBM25(tags: string[], limit = 5): Episode[] {
+    if (tags.length === 0) return []
+    // FTS5 MATCH 语法：用 OR 连接各标签，每个标签加引号避免特殊字符解析问题
+    const query = tags.map(t => `"${t.replace(/"/g, '""')}"`).join(' OR ')
+    const sql = `
+      SELECT e.*, bm25(episodes_fts, 1.0, 2.0, 3.0) AS score
+      FROM episodes_fts
+      JOIN episodes e ON e.rowid = episodes_fts.rowid
+      WHERE episodes_fts MATCH ?
+        AND e.status != 'cold'
+        AND NOT EXISTS (SELECT 1 FROM episodes newer WHERE newer.supersedes = e.id)
+      ORDER BY score
+      LIMIT ?
+    `
+    const rows = this.db.prepare(sql).all(query, limit)
     return (rows as Row[]).map(toEpisode)
   }
 

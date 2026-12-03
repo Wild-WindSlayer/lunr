@@ -75,6 +75,42 @@ export function consolidateMessages(episodes: Array<{ id: string; summary: strin
   ]
 }
 
+export const GLOBAL_CONSOLIDATION_SYSTEM_PROMPT = `You are the neocortical GLOBAL integration module of a brain-inspired memory system.
+Local consolidation already handled episodes that share entities. Your job is different: find CROSS-SCENE associations between episodes that have NO shared entities but belong to the same person's life.
+
+Example: one episode says "user lives in Tianhe near Sports West station", another says "user wants to register at Provincial Stomatological Hospital". They share no entities, but both are about the user's location/commute — a global fact like "user --lives_near--> [hospital area]" or "user --commute_constraint--> ..." may connect them.
+
+Output strict JSON:
+- "facts": array of objects, each with:
+  - "subject": string — always use "用户" (the user) as subject for personal facts, or a concrete entity.
+  - "predicate": string — short relation.
+  - "object": string — the related entity or value.
+  - "confidence": number 0..1 — how strongly the episodes support this cross-scene link.
+  - "sourceEpisodes": string[] — ids of the (2+) episodes supporting it.
+
+Rules:
+- Output ONLY the JSON object.
+- Only output facts supported by MULTIPLE episodes from DIFFERENT local groups. Do NOT repeat local facts.
+- Do NOT invent facts. If no cross-scene association exists, return {"facts": []}.
+- Use "用户" consistently as the subject for personal attributes.
+- Keep predicates short and consistent (e.g. lives_in, prefers, needs, owns, works_at).`
+
+export function globalConsolidationMessages(
+  episodes: Array<{ id: string; summary: string; entities: string[] }>,
+  existingFacts: Array<{ subject: string; predicate: string; object: string }>,
+): ChatMessage[] {
+  const list = episodes
+    .map((e, i) => `${i + 1}. [${e.id}] ${e.summary}  entities: ${e.entities.join(', ')}`)
+    .join('\n')
+  const known = existingFacts.length > 0
+    ? existingFacts.map(f => `${f.subject} --${f.predicate}--> ${f.object}`).join('\n')
+    : '(none)'
+  return [
+    { role: 'system', content: GLOBAL_CONSOLIDATION_SYSTEM_PROMPT },
+    { role: 'user', content: `Episodes across different scenes:\n${list}\n\nFacts already known (do NOT repeat):\n${known}` },
+  ]
+}
+
 export const REVISION_SYSTEM_PROMPT = `You are the memory reconstruction module of a brain-inspired memory system.
 Human recall is reconstruction, not replay: when new information arrives about an existing memory, it should be MERGED into that memory, not stored as a duplicate fragment.
 

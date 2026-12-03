@@ -61,6 +61,18 @@ globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit): Promis
       addedDetails: ['位置从左下修正为右下'],
       reason: 'same event, corrected detail',
     }
+  } else if (system.includes('neocortical GLOBAL integration')) {
+    // 全局整合：mock 返回一个跨场景事实（sourceEpisodes 需 ≥2）
+    const ids = [...user.matchAll(/\[([0-9a-f-]{36})\]/g)].map(m => m[1]!)
+    result = {
+      facts: [{
+        subject: '用户',
+        predicate: 'lives_in',
+        object: '天河',
+        confidence: 0.7,
+        sourceEpisodes: ids.slice(0, 2),
+      }],
+    }
   } else if (system.includes('neocortical consolidation')) {
     result = {
       facts: [{
@@ -135,8 +147,9 @@ async function main(): Promise<void> {
   console.log('\n=== 5. consolidate（首次 → 写入语义事实）===')
   consolidateObject = '左下牙隐裂'
   const c1 = await memory.consolidate()
-  assert(c1.migrated > 0, '巩固迁移情景记忆')
+  assert(c1.migrated > 0, '阶段1局部巩固迁移情景记忆')
   assert(c1.conflicts === 0, '首次巩固无冲突')
+  assert(c1.globalFacts === 1, '阶段2全局整合提炼跨场景事实')
   console.log('  result:', c1)
 
   console.log('\n=== 6. encode（新话题 → 不合并）===')

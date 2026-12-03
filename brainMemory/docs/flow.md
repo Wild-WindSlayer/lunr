@@ -112,9 +112,13 @@ LLM 把对话浓缩成一个结构化 `Episode`：
 这是跟纯 RAG 拉开差距的地方：
 
 1. 把线索当种子节点
-2. 沿 SQLite 边表做 **2 跳 BFS**（`graphExpand`）
-3. 沿途边的权重连乘作为联想强度，距离越远衰减越多（`exp(-distance × 0.5)`）
-4. 命中的语义事实（`facts` 表）以 `graph-association` 原因进入结果
+2. 沿 SQLite 边表做**扩散激活**（Spreading Activation，`spreadActivation`）：
+   - 种子节点注入激活值 1，逐轮沿边扩散
+   - 每跳乘以边权重和衰减系数（`DECAY=0.6`）
+   - 一个节点被多条路径激活时取最大值（不线性叠加）
+   - 激活低于阈值（`0.05`）的节点停止扩散
+   - 多轮迭代到收敛或上限（4 轮）
+3. 命中的语义事实（`facts` 表）以 `graph-association` 原因进入结果，相关度 = `fact.confidence × 激活强度 × exp(-距离 × 0.5)`
 
 例：输入"挂号" → 联想到 `牙体牙髓科` → `省口腔` → 拉出"用户需挂省口腔牙体牙髓科"这条事实。**这是概念扩散，不是文本相似度**。
 
@@ -154,7 +158,7 @@ w = base × (1 + emotion × k) × (1 + ln(1 + replay)) × exp(-λ × Δt)
    │
    ├─ 线索抽取 (cues + entities)
    │
-   ├─ 语义图联想 (2跳 BFS) ──→ 语义事实 [graph-association]
+   ├─ 语义图联想 (扩散激活) ──→ 语义事实 [graph-association]
    │
    ├─ 情景标签匹配 ──→ 情景条目 [cue-match]
    │
