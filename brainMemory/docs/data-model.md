@@ -120,7 +120,8 @@ type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 | `replayCount` | number | 被成功唤起的次数 | 赫布法则 |
 | `lastActivate` | number | 最近一次被唤起的时间戳（ms） | 最近激活时间 |
 | `status` | `'active' \| 'cold' \| 'consolidated'` | 生命周期状态 | 可唤起性 |
-| `consolidated` | boolean | 是否已巩固到语义网络 | 海马→皮层迁移标记 |
+| `consolidated` | boolean | 是否已局部巩固到语义网络 | 海马→皮层局部绑定标记 |
+| `globalConsolidated` | boolean | 是否已插入概念图（图插入完成后置 true） | 皮层整合标记 |
 | `version` | number | 版本号（重构合并时 +1） | 记忆重构的版本链 |
 | `supersedes` | string \| null | 指向被取代的旧版本 id | 版本链指针 |
 | `worthRemembering` | boolean | 是否值得记忆（过滤结果） | 注意力过滤 |

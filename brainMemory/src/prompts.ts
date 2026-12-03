@@ -1,4 +1,5 @@
 import type { ChatMessage } from './llm.js'
+import type { GraphSketch } from './types.js'
 
 export const ENCODE_SYSTEM_PROMPT = `You are the hippocampal encoder of a brain-inspired memory system.
 Extract ONE structured episodic memory from a conversation turn.
@@ -48,66 +49,47 @@ export function cueMessages(messages: Array<{ role: 'user' | 'assistant'; text: 
   ]
 }
 
-export const CONSOLIDATE_SYSTEM_PROMPT = `You are the neocortical consolidation module of a brain-inspired memory system.
-Given several episodic memories about the same topic, extract durable semantic facts.
+export const GRAPH_INSERTION_SYSTEM_PROMPT = `You are the graph integration module of a brain-inspired memory system.
+A new episodic memory needs to be inserted into an existing concept graph. You are given a COMPRESSED SKETCH of the graph (hub nodes, communities) plus pre-filtered related nodes — NOT the full graph. Decide where and how this new memory connects.
 
 Output strict JSON:
-- "facts": array of objects, each with:
-  - "subject": string — the entity the fact is about.
-  - "predicate": string — short relation (e.g. "has_condition", "need_department", "prefers").
-  - "object": string — the related entity or value.
-  - "confidence": number 0..1 — how strongly the episodes support this fact.
-  - "sourceEpisodes": string[] — ids of episodes supporting this fact.
+- "links": array of edges to add, each with:
+  - "from": string — source node (prefer "用户" for personal facts, or an entity from the episode)
+  - "to": string — target node (use an EXISTING node from the sketch/related nodes when possible, or a new one if necessary)
+  - "relation": string — short relation (e.g. has_condition, need_department, lives_in, prefers)
+  - "weight": number 0..1 — confidence of this link
+- "reasoning": string — brief explanation of where this episode was inserted and why.
 
 Rules:
 - Output ONLY the JSON object.
-- Abstract away scene-specific details. Facts are timeless knowledge, not events.
-- Merge duplicate facts. If two episodes conflict, prefer the one with higher weight and note lower confidence.
-- Do NOT invent facts not supported by the episodes.`
+- Reuse existing nodes from the sketch / related nodes when they refer to the same concept. Do NOT create a near-duplicate node (e.g. if "省口腔" exists, use it, don't create "广东省口腔医院" unless clearly different).
+- Use "用户" as the subject for personal facts so all personal memories connect through one hub.
+- Only output links actually supported by the episode. If nothing connects, return {"links": [], "reasoning": "..."}.
+- Keep links to 1-5 per episode. Quality over quantity.`
 
-export function consolidateMessages(episodes: Array<{ id: string; summary: string; entities: string[] }>): ChatMessage[] {
-  const list = episodes
-    .map((e, i) => `${i + 1}. [${e.id}] ${e.summary}  entities: ${e.entities.join(', ')}`)
-    .join('\n')
-  return [
-    { role: 'system', content: CONSOLIDATE_SYSTEM_PROMPT },
-    { role: 'user', content: `Episodic memories to consolidate:\n${list}` },
-  ]
-}
-
-export const GLOBAL_CONSOLIDATION_SYSTEM_PROMPT = `You are the neocortical GLOBAL integration module of a brain-inspired memory system.
-Local consolidation already handled episodes that share entities. Your job is different: find CROSS-SCENE associations between episodes that have NO shared entities but belong to the same person's life.
-
-Example: one episode says "user lives in Tianhe near Sports West station", another says "user wants to register at Provincial Stomatological Hospital". They share no entities, but both are about the user's location/commute — a global fact like "user --lives_near--> [hospital area]" or "user --commute_constraint--> ..." may connect them.
-
-Output strict JSON:
-- "facts": array of objects, each with:
-  - "subject": string — always use "用户" (the user) as subject for personal facts, or a concrete entity.
-  - "predicate": string — short relation.
-  - "object": string — the related entity or value.
-  - "confidence": number 0..1 — how strongly the episodes support this cross-scene link.
-  - "sourceEpisodes": string[] — ids of the (2+) episodes supporting it.
-
-Rules:
-- Output ONLY the JSON object.
-- Only output facts supported by MULTIPLE episodes from DIFFERENT local groups. Do NOT repeat local facts.
-- Do NOT invent facts. If no cross-scene association exists, return {"facts": []}.
-- Use "用户" consistently as the subject for personal attributes.
-- Keep predicates short and consistent (e.g. lives_in, prefers, needs, owns, works_at).`
-
-export function globalConsolidationMessages(
-  episodes: Array<{ id: string; summary: string; entities: string[] }>,
-  existingFacts: Array<{ subject: string; predicate: string; object: string }>,
+export function graphInsertionMessages(
+  episode: { summary: string; entities: string[]; cueTags: string[] },
+  sketch: GraphSketch,
+  relatedNodes: string[],
 ): ChatMessage[] {
-  const list = episodes
-    .map((e, i) => `${i + 1}. [${e.id}] ${e.summary}  entities: ${e.entities.join(', ')}`)
-    .join('\n')
-  const known = existingFacts.length > 0
-    ? existingFacts.map(f => `${f.subject} --${f.predicate}--> ${f.object}`).join('\n')
-    : '(none)'
+  const hubs = sketch.hubs.map(h => `  ${h.node} (degree ${h.degree})`).join('\n') || '  (empty)'
+  const communities = sketch.communities
+    .map((c, i) => `  ${i + 1}. ${c.nodes.join(', ')}`)
+    .join('\n') || '  (empty)'
+  const related = relatedNodes.join(', ') || '(none)'
+  const sketchText = [
+    `Graph: ${sketch.nodeCount} nodes, ${sketch.edgeCount} edges`,
+    `Hub nodes:\n${hubs}`,
+    `Communities:\n${communities}`,
+    `Nodes related to this episode: ${related}`,
+  ].join('\n')
+
   return [
-    { role: 'system', content: GLOBAL_CONSOLIDATION_SYSTEM_PROMPT },
-    { role: 'user', content: `Episodes across different scenes:\n${list}\n\nFacts already known (do NOT repeat):\n${known}` },
+    { role: 'system', content: GRAPH_INSERTION_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: `Current graph sketch:\n${sketchText}\n\nNew episode to insert:\n  Summary: ${episode.summary}\n  Entities: ${episode.entities.join(', ')}\n  Cues: ${episode.cueTags.join(', ')}`,
+    },
   ]
 }
 

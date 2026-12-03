@@ -174,15 +174,24 @@ w = base × (1 + emotion × k) × (1 + ln(1 + replay)) × exp(-λ × Δt)
 
 ## 三、后台维护（不直接参与输入输出）
 
-### 巩固 `consolidate()`
+### 巩固 `consolidate()`（图插入模型）
 
-对标睡眠时海马→皮层迁移。把高权重情景记忆按实体重叠分组，LLM 提炼成抽象语义事实，写入 `facts` + `edges`：
+对标睡眠时海马→皮层迁移。返回 `{ migrated, links, conflicts }`。
 
-- 同 `subject+predicate` 同 object → 合并来源、更新置信度
-- 同 `subject+predicate` 不同 object → **记为冲突（pending），不自动覆盖**，由 `resolveConflict()` 决议
-- 迁移完的情景条目标记 `consolidated`
+**核心：把整张图看成一个整体，新 episode 直接决定插入位置**——不再"先局部提炼、后全局连接"两阶段，也不让新的和所有老的逐个比较（那正是 wiki 图变慢的原因）。
 
-**产出语义图**，供输出时的图联想使用。没有跑过巩固，图联想分支就没有数据。
+每条待巩固 episode 执行 `insertIntoGraph()`：
+
+1. **生成图摘要**（`buildGraphSketch`，纯算法零 LLM）：从边表算出枢纽节点（度数 top 20）、连通分量社区（top 8）、节点/边数。prompt 大小有上限，不会超上下文。
+2. **预筛相关节点**（`findRelatedNodes`，纯字符串匹配零 LLM）：用 episode 的 entities/cues 从现有节点里筛 top 10。
+3. **LLM 输出插入计划**（`GRAPH_INSERTION_SYSTEM_PROMPT`）：看 [图摘要 + 相关节点 + 新 episode]，直接输出要加的 `links`（from/to/relation/weight）。LLM 被要求复用现有节点（如"省口腔"存在就不新建"广东省口腔医院"），个人事实统一用"用户"作枢纽。
+4. **执行插入**：每条 link 做冲突检测（同 subject+predicate 不同 object → 记 pending 冲突，不自动覆盖），写 `facts` + `edges`。
+
+**为什么快**：LLM 看的是压缩的图轮廓（有限大小），不是全量边；新记忆从一开始就是图的一部分，不存在"孤岛事后连接"。
+
+**成本**：每条 episode 一次 LLM 调用。批量 N 条 = N 次调用（图摘要逐步更新，保证顺序正确）。
+
+**产出语义图**，供输出时的扩散激活使用。没有跑过巩固，图联想分支就没有数据。
 
 ### 衰减 `decay()`
 

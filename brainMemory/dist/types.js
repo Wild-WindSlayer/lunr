@@ -12,6 +12,7 @@ export const EpisodeSchema = z.object({
     lastActivate: z.number().int().positive(),
     status: z.enum(['active', 'cold', 'consolidated']),
     consolidated: z.boolean(),
+    globalConsolidated: z.boolean(),
     version: z.number().int().positive(),
     supersedes: z.string().nullable(),
     worthRemembering: z.boolean(),
@@ -61,5 +62,15 @@ export const RevisionResultSchema = z.object({
     mergedSummary: z.string().min(1),
     addedDetails: z.array(z.string()),
     reason: z.string(),
+});
+/** LLM 输出的插入计划：新 episode 应该怎样接入现有图 */
+export const InsertPlanSchema = z.object({
+    links: z.array(z.object({
+        from: z.string().min(1),
+        to: z.string().min(1),
+        relation: z.string().min(1),
+        weight: z.number().min(0).max(1),
+    })),
+    reasoning: z.string(),
 });
 //# sourceMappingURL=types.js.map

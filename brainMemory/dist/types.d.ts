@@ -16,6 +16,7 @@ export declare const EpisodeSchema: z.ZodObject<{
         consolidated: "consolidated";
     }>;
     consolidated: z.ZodBoolean;
+    globalConsolidated: z.ZodBoolean;
     version: z.ZodNumber;
     supersedes: z.ZodNullable<z.ZodString>;
     worthRemembering: z.ZodBoolean;
@@ -89,6 +90,29 @@ export interface RecalledMemory {
     reason: string;
     path?: string[];
 }
+/** 图轮廓：整张概念图的压缩视图，供 LLM 做插入决策，避免全量边比较 */
+export interface GraphSketch {
+    nodeCount: number;
+    edgeCount: number;
+    hubs: Array<{
+        node: string;
+        degree: number;
+    }>;
+    communities: Array<{
+        nodes: string[];
+    }>;
+}
+/** LLM 输出的插入计划：新 episode 应该怎样接入现有图 */
+export declare const InsertPlanSchema: z.ZodObject<{
+    links: z.ZodArray<z.ZodObject<{
+        from: z.ZodString;
+        to: z.ZodString;
+        relation: z.ZodString;
+        weight: z.ZodNumber;
+    }, z.core.$strip>>;
+    reasoning: z.ZodString;
+}, z.core.$strip>;
+export type InsertPlan = z.infer<typeof InsertPlanSchema>;
 export interface EncodeInput {
     sessionId: string;
     messages: Array<{

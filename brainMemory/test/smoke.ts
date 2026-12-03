@@ -61,27 +61,16 @@ globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit): Promis
       addedDetails: ['位置从左下修正为右下'],
       reason: 'same event, corrected detail',
     }
-  } else if (system.includes('neocortical GLOBAL integration')) {
-    // 全局整合：mock 返回一个跨场景事实（sourceEpisodes 需 ≥2）
-    const ids = [...user.matchAll(/\[([0-9a-f-]{36})\]/g)].map(m => m[1]!)
+  } else if (system.includes('graph integration module')) {
+    // 图插入：mock 返回一条边。consolidateObject 控制 object 以触发/避免冲突
     result = {
-      facts: [{
-        subject: '用户',
-        predicate: 'lives_in',
-        object: '天河',
-        confidence: 0.7,
-        sourceEpisodes: ids.slice(0, 2),
+      links: [{
+        from: '用户',
+        to: consolidateObject,
+        relation: 'has_condition',
+        weight: 0.9,
       }],
-    }
-  } else if (system.includes('neocortical consolidation')) {
-    result = {
-      facts: [{
-        subject: '用户',
-        predicate: 'has_condition',
-        object: consolidateObject,
-        confidence: 0.9,
-        sourceEpisodes: [],
-      }],
+      reasoning: 'insert episode into user hub',
     }
   } else {
     result = {}
@@ -147,9 +136,9 @@ async function main(): Promise<void> {
   console.log('\n=== 5. consolidate（首次 → 写入语义事实）===')
   consolidateObject = '左下牙隐裂'
   const c1 = await memory.consolidate()
-  assert(c1.migrated > 0, '阶段1局部巩固迁移情景记忆')
-  assert(c1.conflicts === 0, '首次巩固无冲突')
-  assert(c1.globalFacts === 1, '阶段2全局整合提炼跨场景事实')
+  assert(c1.migrated > 0, '图插入：迁移情景记忆')
+  assert(c1.links > 0, '图插入：写入图边')
+  assert(c1.conflicts === 0, '首次插入无冲突')
   console.log('  result:', c1)
 
   console.log('\n=== 6. encode（新话题 → 不合并）===')
@@ -181,6 +170,11 @@ async function main(): Promise<void> {
   console.log('\n=== 9. decay（衰减）===')
   const decayed = await memory.decay()
   console.log('  archived:', decayed.archived)
+
+  console.log('\n=== 10. 重复 consolidate（增量验证）===')
+  const c3 = await memory.consolidate()
+  assert(c3.migrated === 0 && c3.links === 0, '无新 episode 时不重复插入（增量生效）')
+  console.log('  result:', c3)
 
   memory.close()
   globalThis.fetch = originalFetch

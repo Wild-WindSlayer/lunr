@@ -3,11 +3,13 @@ import { z } from 'zod'
 import { MemoryDB } from './db.js'
 import { LLMClient } from './llm.js'
 import {
-  encodeMessages, cueMessages, consolidateMessages, revisionMessages,
-  globalConsolidationMessages,
+  encodeMessages, cueMessages, revisionMessages, graphInsertionMessages,
 } from './prompts.js'
 import {
-  EpisodeSchema, SemanticFactSchema, RevisionResultSchema,
+  buildGraphSketch, findRelatedNodes,
+} from './graph.js'
+import {
+  EpisodeSchema, SemanticFactSchema, RevisionResultSchema, InsertPlanSchema,
   type Episode, type SemanticFact, type RecalledMemory, type Conflict,
   type EncodeInput, type RecallInput, type BrainMemoryConfig,
 } from './types.js'
@@ -26,19 +28,8 @@ const CueResultSchema = z.object({
   entities: z.array(z.string()),
 })
 
-const ConsolidateResultSchema = z.object({
-  facts: z.array(z.object({
-    subject: z.string().min(1),
-    predicate: z.string().min(1),
-    object: z.string().min(1),
-    confidence: z.number().min(0).max(1),
-    sourceEpisodes: z.array(z.string()),
-  })),
-})
-
 type EncodeResult = z.infer<typeof EncodeResultSchema>
 type CueResult = z.infer<typeof CueResultSchema>
-type ConsolidateResult = z.infer<typeof ConsolidateResultSchema>
 type RevisionResult = z.infer<typeof RevisionResultSchema>
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -105,6 +96,7 @@ export class BrainMemory {
       lastActivate: now,
       status: 'active',
       consolidated: false,
+      globalConsolidated: false,
       version: 1,
       supersedes: null,
       worthRemembering: true,
@@ -139,6 +131,7 @@ export class BrainMemory {
       lastActivate: now,
       status: target.status,
       consolidated: target.consolidated,
+      globalConsolidated: target.globalConsolidated,
       version: target.version + 1,
       supersedes: target.id,
       worthRemembering: true,
@@ -209,116 +202,90 @@ export class BrainMemory {
   }
 
   /**
-   * 两阶段巩固（对标海马→皮层的局部绑定 + 全局整合）：
-   * 阶段1 局部：实体重叠的 episode 分组，LLM 提炼局部事实，标记 consolidated。
-   * 阶段2 全局：以所有已巩固 episode 为输入，LLM 找跨场景关联（实体不重叠但隐含相关），
-   *              把散落的孤岛连成以"用户"为枢纽的连通图。
+   * 巩固 = 把待处理的情景逐个插入概念图（替代旧的"局部+全局"两阶段）。
+   * 每个 episode 只看图摘要（有限大小）+ 预筛相关节点，不做全量比较 —— 避免 wiki 图那种 O(N²) 慢法。
    */
-  async consolidate(): Promise<{ migrated: number; conflicts: number; globalFacts: number }> {
+  async consolidate(): Promise<{ migrated: number; links: number; conflicts: number }> {
     const candidates = this.db.allEpisodes('active')
       .filter(e => this.currentWeight(e) >= 0.5 && !this.isConsolidated(e.id))
       .slice(0, 20)
 
     let migrated = 0
+    let links = 0
     let conflicts = 0
 
-    // ===== 阶段1：局部巩固 =====
-    if (candidates.length > 0) {
-      const groups = groupByEntityOverlap(candidates)
-      for (const group of groups) {
-        if (group.length < 1) continue
-        const raw = await this.llm.chatJSON<unknown>(
-          consolidateMessages(group.map(e => ({
-            id: e.id, summary: e.sceneSummary, entities: e.entities,
-          }))),
-        )
-        const parsed = ConsolidateResultSchema.safeParse(raw)
-        if (!parsed.success) continue
-        conflicts += await this.persistFacts(parsed.data)
-
-        for (const ep of group) {
-          ep.status = 'consolidated'
-          this.db.updateEpisode(ep)
-          this.db.appendAudit(ep.id, ep.replayCount + 1, 'consolidated', 'local consolidation')
-          migrated += 1
-        }
-      }
+    for (const ep of candidates) {
+      const result = await this.insertIntoGraph(ep)
+      links += result.links
+      conflicts += result.conflicts
+      ep.status = 'consolidated'
+      ep.globalConsolidated = true
+      this.db.updateEpisode(ep)
+      this.db.appendAudit(ep.id, ep.replayCount + 1, 'consolidated', `graph insertion: ${result.links} links`)
+      migrated += 1
     }
-
-    // ===== 阶段2：全局整合 =====
-    const globalFacts = await this.globalConsolidation()
-    return { migrated, conflicts, globalFacts }
+    return { migrated, links, conflicts }
   }
 
-  /** 阶段2：跨场景整合。以所有已巩固 episode 为输入，找实体不重叠的隐含关联 */
-  private async globalConsolidation(): Promise<number> {
-    const consolidated = this.db.allEpisodes('consolidated')
-    if (consolidated.length < 2) return 0
-
-    // 收集已有事实，避免重复提炼
-    const existingFacts = this.db.allFacts().map(f => ({
-      subject: f.subject, predicate: f.predicate, object: f.object,
-    }))
+  /**
+   * 把一条 episode 插入概念图：图摘要 + 相关节点预筛 → LLM 输出插入计划 → 写边。
+   * 关键：LLM 看的是压缩的图轮廓，不是全量边；新记忆从一开始就接入整体图，不存在孤岛。
+   */
+  async insertIntoGraph(episode: Episode): Promise<{ links: number; conflicts: number }> {
+    const edges = this.db.allEdges()
+    const sketch = buildGraphSketch(edges)
+    const relatedNodes = findRelatedNodes(
+      dedupe([...episode.entities, ...episode.cueTags]),
+      edges,
+      10,
+    )
 
     const raw = await this.llm.chatJSON<unknown>(
-      globalConsolidationMessages(
-        consolidated.map(e => ({ id: e.id, summary: e.sceneSummary, entities: e.entities })),
-        existingFacts,
+      graphInsertionMessages(
+        { summary: episode.sceneSummary, entities: episode.entities, cueTags: episode.cueTags },
+        sketch,
+        relatedNodes,
       ),
     )
-    const parsed = ConsolidateResultSchema.safeParse(raw)
-    if (!parsed.success) return 0
+    const parsed = InsertPlanSchema.safeParse(raw)
+    if (!parsed.success) return { links: 0, conflicts: 0 }
 
-    // 只接受 sourceEpisodes >= 2 的跨场景事实（确保真的是跨场景关联）
-    const crossScene: ConsolidateResult = {
-      facts: parsed.data.facts.filter(f => new Set(f.sourceEpisodes).size >= 2),
-    }
-    if (crossScene.facts.length === 0) return 0
-
-    await this.persistFacts(crossScene)
-    return crossScene.facts.length
-  }
-
-  /** 持久化一批语义事实：冲突检测 / 同事实合并 / 新事实插入 + 写边。返回冲突数 */
-  private async persistFacts(result: ConsolidateResult): Promise<number> {
+    const now = Date.now()
     let conflicts = 0
-    for (const f of result.facts) {
-      const now = Date.now()
-      const existing = this.db.findFact(f.subject, f.predicate)
-
-      if (existing && existing.object !== f.object) {
-        const conflict: Conflict = {
+    for (const link of parsed.data.links) {
+      // 冲突检测：同 subject+predicate 已有不同 object
+      const existing = this.db.findFact(link.from, link.relation)
+      if (existing && existing.object !== link.to) {
+        this.db.insertConflict({
           id: randomUUID(),
           factId: existing.id,
-          subject: f.subject,
-          predicate: f.predicate,
+          subject: link.from,
+          predicate: link.relation,
           existingObject: existing.object,
-          proposedObject: f.object,
+          proposedObject: link.to,
           existingConfidence: existing.confidence,
-          proposedConfidence: f.confidence,
+          proposedConfidence: link.weight,
           status: 'pending',
           resolution: null,
           createdAt: now,
           resolvedAt: null,
-        }
-        this.db.insertConflict(conflict)
+        })
         conflicts += 1
         continue
       }
-
       if (existing) {
-        existing.sourceEpisodes = dedupe([...existing.sourceEpisodes, ...f.sourceEpisodes])
-        existing.confidence = round(Math.max(existing.confidence, f.confidence))
+        existing.sourceEpisodes = dedupe([...existing.sourceEpisodes, episode.id])
+        existing.confidence = round(Math.max(existing.confidence, link.weight))
         existing.updatedAt = now
         this.db.updateFact(existing)
       } else {
         const fact: SemanticFact = {
           id: randomUUID(),
-          subject: f.subject,
-          predicate: f.predicate,
-          object: f.object,
-          confidence: f.confidence,
-          sourceEpisodes: f.sourceEpisodes,
+          subject: link.from,
+          predicate: link.relation,
+          object: link.to,
+          confidence: link.weight,
+          sourceEpisodes: [episode.id],
           createdAt: now,
           updatedAt: now,
         }
@@ -326,11 +293,11 @@ export class BrainMemory {
         this.db.insertFact(fact)
       }
       this.db.upsertEdge({
-        from: f.subject, to: f.object, relation: f.predicate,
-        weight: f.confidence, createdAt: now,
+        from: link.from, to: link.to, relation: link.relation,
+        weight: link.weight, createdAt: now,
       })
     }
-    return conflicts
+    return { links: parsed.data.links.length - conflicts, conflicts }
   }
 
   /** v3：列出冲突记录 */
@@ -504,27 +471,7 @@ function truncateToBudget(results: RecalledMemory[], maxTokens: number): Recalle
   return out
 }
 
-function groupByEntityOverlap(episodes: Episode[]): Episode[][] {
-  const groups: Episode[][] = []
-  const used = new Set<string>()
-  for (const ep of episodes) {
-    if (used.has(ep.id)) continue
-    const group = [ep]
-    used.add(ep.id)
-    for (const other of episodes) {
-      if (used.has(other.id)) continue
-      const overlap = other.entities.filter(x => ep.entities.includes(x)).length
-      if (overlap >= 1) {
-        group.push(other)
-        used.add(other.id)
-      }
-    }
-    groups.push(group)
-  }
-  return groups
-}
-
 export type {
   Episode, SemanticFact, Edge, AuditEntry, RecalledMemory, Conflict,
-  EncodeInput, RecallInput, BrainMemoryConfig,
+  GraphSketch, InsertPlan, EncodeInput, RecallInput, BrainMemoryConfig,
 } from './types.js'

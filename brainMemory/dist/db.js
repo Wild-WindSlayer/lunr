@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS episodes (
   last_activate INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   consolidated INTEGER NOT NULL DEFAULT 0,
+  global_consolidated INTEGER NOT NULL DEFAULT 0,
   version INTEGER NOT NULL DEFAULT 1,
   supersedes TEXT
 );
@@ -113,6 +114,7 @@ function toEpisode(row) {
         lastActivate: row['last_activate'],
         status: row['status'],
         consolidated: row['consolidated'] === 1,
+        globalConsolidated: row['global_consolidated'] === 1,
         version: row['version'] ?? 1,
         supersedes: row['supersedes'] ?? null,
         worthRemembering: true,
@@ -170,6 +172,13 @@ export class MemoryDB {
     constructor(path) {
         this.db = new DatabaseSync(path);
         this.db.exec(SCHEMA);
+        // 兼容旧库：已有 episodes 表但没有 global_consolidated 列时补上
+        try {
+            this.db.exec('ALTER TABLE episodes ADD COLUMN global_consolidated INTEGER NOT NULL DEFAULT 0');
+        }
+        catch {
+            // 列已存在，忽略
+        }
     }
     close() {
         this.db.close();
@@ -177,9 +186,10 @@ export class MemoryDB {
     insertEpisode(e) {
         this.db.prepare(`
       INSERT INTO episodes (id, session_id, created_at, scene_summary, entities, cue_tags,
-        base_weight, emotion_bias, replay_count, last_activate, status, consolidated, version, supersedes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(e.id, e.sessionId, e.createdAt, e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.version, e.supersedes);
+        base_weight, emotion_bias, replay_count, last_activate, status, consolidated,
+        global_consolidated, version, supersedes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(e.id, e.sessionId, e.createdAt, e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.globalConsolidated ? 1 : 0, e.version, e.supersedes);
         this.appendAudit(e.id, 1, 'created', JSON.stringify(e));
     }
     getEpisode(id) {
@@ -190,9 +200,9 @@ export class MemoryDB {
         this.db.prepare(`
       UPDATE episodes SET scene_summary=?, entities=?, cue_tags=?, base_weight=?,
         emotion_bias=?, replay_count=?, last_activate=?, status=?, consolidated=?,
-        version=?, supersedes=?
+        global_consolidated=?, version=?, supersedes=?
       WHERE id = ?
-    `).run(e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.version, e.supersedes, e.id);
+    `).run(e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.globalConsolidated ? 1 : 0, e.version, e.supersedes, e.id);
     }
     allEpisodes(status) {
         const rows = status
