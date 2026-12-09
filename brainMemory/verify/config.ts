@@ -1,15 +1,20 @@
 /**
- * 验证程序配置 —— 把 apiKey 填上即可运行。
- * 也可以用环境变量 DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL / DEEPSEEK_MODEL 覆盖。
+ * 验证程序配置 —— 从 .env 读取（Node 26 内置 process.loadEnvFile，零依赖）。
+ * 复制 .env.example 为 .env 并填入配置即可运行。
  */
 
+// Node 26 内置：加载同目录上级的 .env 到 process.env（已存在的环境变量不会被覆盖）
+try {
+  process.loadEnvFile(new URL('../.env', import.meta.url))
+} catch {
+  // .env 不存在时静默跳过，允许纯环境变量运行
+}
+
 export const config = {
-  apiKey: process.env['DEEPSEEK_API_KEY'] ?? '', // ← 填你的 DeepSeek API key，或设环境变量
-  baseURL: process.env['DEEPSEEK_BASE_URL'] ?? '',
-  model: process.env['DEEPSEEK_MODEL'] ?? '',
-  timeoutMs: Number(process.env['LLM_TIMEOUT_MS'] ?? 1600000), // 单次请求超时，默认 10 分钟
-  maxTokens: Number(process.env['LLM_MAX_TOKENS'] ?? 80000),     // 限制输出，防推理模型超时
-  // 如果网关支持关推理，取消下面注释并填它要求的字段（不同网关字段名不同）
-  // extraBody: { thinking: { type: 'disabled' } },
+  apiKey: process.env['DEEPSEEK_API_KEY'] ?? '',
+  baseURL: process.env['DEEPSEEK_BASE_URL'] ?? 'https://api.deepseek.com',
+  model: process.env['DEEPSEEK_MODEL'] ?? 'deepseek-chat',
+  timeoutMs: Number(process.env['LLM_TIMEOUT_MS'] ?? 300000),
+  maxTokens: Number(process.env['LLM_MAX_TOKENS'] ?? 800),
   dbPath: './verify/memory-verify.db',
 }

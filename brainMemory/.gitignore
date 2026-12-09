@@ -1,0 +1,14 @@
+# 密钥与本地配置（绝不提交）
+.env
+
+# 编译产物
+dist/
+
+# 验证/测试数据库
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 依赖
+node_modules/
