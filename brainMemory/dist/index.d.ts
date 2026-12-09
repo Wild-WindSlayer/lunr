@@ -47,6 +47,10 @@ export declare class BrainMemory {
         content: string;
         createdAt: number;
     }[]>;
+    /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
+    getEpisode(episodeId: string): Episode | undefined;
+    /** LLM 精排：对 top-N 候选按查询相关性重新排序，失败则保持粗排顺序 */
+    private rerankResults;
     private extractCues;
     private currentWeight;
     private isConsolidated;

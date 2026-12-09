@@ -79,3 +79,95 @@ export function findRelatedNodes(terms: string[], edges: Edge[], limit = 10): st
     .slice(0, limit)
     .map(s => s.node)
 }
+
+/**
+ * 节点名归一化：把"张明医生"和"张明"合并成一个规范节点。
+ * 规则：现有节点与新节点互为子串时，取较短者作为规范名（先出现者优先）。
+ * 防止 LLM 为同一实体创建多个节点，稀释图连通性。
+ */
+export function normalizeNodeName(name: string, existingNodes: Set<string>): string {
+  // 精确命中
+  if (existingNodes.has(name)) return name
+  // 互为子串：找最短的匹配
+  for (const existing of existingNodes) {
+    if (existing.includes(name) || name.includes(existing)) {
+      return existing.length <= name.length ? existing : name
+    }
+  }
+  return name
+}
+
+/** 关系近义词表：把语义相同的关系名归并 */
+const RELATION_ALIASES: Record<string, string> = {
+  visited: 'treated_at',
+  visit: 'treated_at',
+  went_to: 'treated_at',
+  hospital: 'treated_at',
+  at: 'treated_at',
+  saw_doctor: 'treated_by',
+  consulted: 'treated_by',
+  doctor: 'treated_by',
+  physician: 'treated_by',
+  condition: 'has_condition',
+  diagnosed_with: 'has_condition',
+  suffers_from: 'has_condition',
+  disease: 'has_condition',
+  next_appointment: 'has_appointment',
+  followup: 'has_appointment',
+  follow_up: 'has_appointment',
+  schedule: 'has_appointment',
+  resides_in: 'lives_in',
+  living_in: 'lives_in',
+  address: 'lives_in',
+  likes: 'prefers',
+  favorite: 'prefers',
+  fond_of: 'prefers',
+}
+
+/** 关系名归一化：近义词归并到规范名 */
+export function normalizeRelation(relation: string): string {
+  const key = relation.toLowerCase().trim()
+  return RELATION_ALIASES[key] ?? key
+}
+
+/** 查询关键词 → 相关 predicate 的映射（粗排用，纯算法零成本） */
+const QUERY_PREDICATE_HINTS: Record<string, string[]> = {
+  '医生': ['treated_by', 'saw_doctor', 'consulted'],
+  '医院': ['treated_at', 'visited', 'hospital'],
+  '复查': ['has_appointment', 'follow_up', 'schedule'],
+  '挂号': ['has_appointment', 'treated_at', 'needs_transport_to'],
+  '预约': ['has_appointment', 'schedule'],
+  '住': ['lives_in', 'resides_in'],
+  '地址': ['lives_in', 'address'],
+  '交通': ['needs_transport_to', 'nearby_landmark'],
+  '怎么去': ['needs_transport_to', 'nearby_landmark'],
+  '偏好': ['prefers', 'likes'],
+  '喜欢': ['prefers', 'likes'],
+  '过敏': ['has_condition', 'allergic_to'],
+  '病': ['has_condition', 'diagnosed_with'],
+  '症状': ['has_condition', 'suffers_from'],
+}
+
+/**
+ * 粗排：计算一个 fact 跟查询线索的相关度加成（0~1）。
+ * 基于 predicate 关键词映射 + subject/object 字面命中。
+ */
+export function queryRelevanceBoost(
+  fact: { subject: string; predicate: string; object: string },
+  queryTerms: string[],
+): number {
+  let score = 0
+  // 1. predicate 关键词映射
+  for (const term of queryTerms) {
+    const hints = QUERY_PREDICATE_HINTS[term]
+    if (hints && hints.includes(fact.predicate)) score += 0.5
+    // 中文谓词本身也接受（LLM 有时输出中文 predicate）
+    if (term.includes(fact.predicate) || fact.predicate.includes(term)) score += 0.3
+  }
+  // 2. subject/object 字面命中
+  const text = `${fact.subject} ${fact.object}`
+  for (const term of queryTerms) {
+    if (term.length >= 2 && text.includes(term)) score += 0.3
+  }
+  return Math.min(1, score)
+}

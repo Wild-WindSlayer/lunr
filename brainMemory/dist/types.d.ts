@@ -131,6 +131,9 @@ export interface BrainMemoryConfig {
         apiKey: string;
         baseURL?: string;
         model: string;
+        timeoutMs?: number;
+        maxTokens?: number;
+        extraBody?: Record<string, unknown>;
     };
     decay?: {
         lambda?: number;

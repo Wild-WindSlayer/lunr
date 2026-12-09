@@ -3,10 +3,10 @@ import { z } from 'zod'
 import { MemoryDB } from './db.js'
 import { LLMClient } from './llm.js'
 import {
-  encodeMessages, cueMessages, revisionMessages, graphInsertionMessages,
+  encodeMessages, cueMessages, revisionMessages, graphInsertionMessages, rerankMessages,
 } from './prompts.js'
 import {
-  buildGraphSketch, findRelatedNodes,
+  buildGraphSketch, findRelatedNodes, normalizeNodeName, normalizeRelation, queryRelevanceBoost,
 } from './graph.js'
 import {
   EpisodeSchema, SemanticFactSchema, RevisionResultSchema, InsertPlanSchema,
@@ -26,6 +26,10 @@ const EncodeResultSchema = z.object({
 const CueResultSchema = z.object({
   cues: z.array(z.string()),
   entities: z.array(z.string()),
+})
+
+const RerankResultSchema = z.object({
+  ranking: z.array(z.string()),
 })
 
 type EncodeResult = z.infer<typeof EncodeResultSchema>
@@ -65,8 +69,8 @@ export class BrainMemory {
     const now = Date.now()
 
     // 2. 找候选旧记忆（同 session，BM25F 加权检索），尝试重构合并
-    const cues = await this.extractCues(input.messages)
-    const candidates = this.db.queryByBM25(dedupe([...cues.cues, ...cues.entities]), 5)
+    //    直接用编码阶段已抽出的 entities/cueTags，不再重复调 LLM 抽线索
+    const candidates = this.db.queryByBM25(dedupe([...result.entities, ...result.cueTags]), 5)
       .filter(e => e.sessionId === input.sessionId)
 
     if (candidates.length > 0) {
@@ -152,41 +156,61 @@ export class BrainMemory {
     const cues = await this.extractCues([{ role: 'user', text: input.text }])
     const results: RecalledMemory[] = []
     const seen = new Set<string>()
+    const minRelevance = this.coldThreshold
 
-    // 1. 语义图联想：从线索实体出发的扩散激活（多轮迭代 + 衰减 + 阈值截断）
-    const graphNodes = new Set<string>([...cues.cues, ...cues.entities])
+    // 1. 先用线索做情景记忆标签检索（这些 episode 的 entities 才是图里的真实节点）
+    const episodes = input.sessionId
+      ? this.db.queryByTags(dedupe([...cues.cues, ...cues.entities])).filter(e => e.sessionId === input.sessionId)
+      : this.db.queryByTags(dedupe([...cues.cues, ...cues.entities]))
+
+    // 2. 从命中 episode 的 entities + 用户线索构造种子，做扩散激活
+    //    （只用 cues 会命中率低——"复查"不在图里，但"省口腔"/"张明"在）
+    const graphNodes = new Set<string>([
+      ...cues.cues, ...cues.entities,
+      ...episodes.flatMap(e => e.entities),
+    ])
     const activated = this.spreadActivation(graphNodes)
+
+    // 3. 语义图联想：放宽匹配——fact 的 subject/object 命中激活节点，
+    //    或 sourceEpisodes 命中相关 episode，都算
+    const allFacts = this.db.allFacts()
+    const relevantEpisodeIds = new Set(episodes.map(e => e.id))
+    const coveredByFact = new Set<string>()
     for (const { node, distance, strength, path } of activated) {
-      const facts = this.db.allFacts().filter(f =>
-        f.subject === node || f.object === node || f.sourceEpisodes.some(id => graphNodes.has(id)),
-      )
-      for (const fact of facts) {
+      for (const fact of allFacts) {
         if (seen.has(fact.id)) continue
+        const nodeMatches = fact.subject === node || fact.object === node
+        const sourceMatches = fact.sourceEpisodes.some(id => relevantEpisodeIds.has(id))
+        if (!nodeMatches && !sourceMatches) continue
         seen.add(fact.id)
+        // 粗排：查询相关性加成（predicate 关键词映射 + 字面命中）
+        const boost = queryRelevanceBoost(fact, dedupe([...cues.cues, ...cues.entities]))
+        const base = fact.confidence * strength * Math.exp(-distance * 0.5)
+        const relevance = round(base * (0.5 + boost) + (sourceMatches ? 0.15 : 0))
+        if (relevance < minRelevance) continue
         results.push({
           fact,
-          relevance: round(fact.confidence * strength * Math.exp(-distance * 0.5)),
+          relevance,
           reason: 'graph-association',
-          path: [...(path ?? [node]), fact.subject, fact.object],
+          path: dedupePath([...(path ?? [node]), fact.subject, fact.object]),
         })
+        // 被事实覆盖的 episode 下面降权召回，保留原始细节但排在事实之后
+        for (const srcId of fact.sourceEpisodes) coveredByFact.add(srcId)
       }
     }
 
-    // 2. 情景记忆标签检索
-    const allCues = dedupe([...cues.cues, ...cues.entities, ...activated.map(n => n.node)])
-    const episodes = input.sessionId
-      ? this.db.queryByTags(allCues).filter(e => e.sessionId === input.sessionId)
-      : this.db.queryByTags(allCues)
-
+    // 4. 情景记忆条目（跳过已被 graph-association 覆盖的 sourceEpisode）
     for (const ep of episodes) {
       if (seen.has(ep.id)) continue
-      const weight = this.currentWeight(ep)
-      if (weight < this.coldThreshold) continue
+      const baseWeight = this.currentWeight(ep)
+      // 已被语义事实覆盖的 episode 降权（事实优先，episode 作细节补充）
+      const weight = coveredByFact.has(ep.id) ? round(baseWeight * 0.7) : baseWeight
+      if (weight < minRelevance) continue
       seen.add(ep.id)
       results.push({
         episode: ep,
         relevance: round(weight),
-        reason: 'cue-match',
+        reason: coveredByFact.has(ep.id) ? 'cue-match (fact-covered)' : 'cue-match',
       })
       // 赫布法则：成功唤起，回放次数 +1
       ep.replayCount += 1
@@ -195,8 +219,19 @@ export class BrainMemory {
       this.db.appendAudit(ep.id, ep.replayCount + 1, 'recalled', `relevance=${round(weight)}`)
     }
 
-    // 3. 按相关度排序，截断到 maxTokens 预算
+    // 5. 粗排：按相关度排序
     results.sort((a, b) => b.relevance - a.relevance)
+
+    // 6. 精排：结果 > 3 条时，取 top-5 交 LLM rerank（多一次调用，但输入小、速度快）
+    const topForRerank = results.slice(0, 5)
+    if (results.length > 3) {
+      const ranked = await this.rerankResults(input.text, topForRerank)
+      if (ranked) {
+        results.splice(0, 5, ...ranked)
+      }
+    }
+
+    // 7. 截断到 maxTokens 预算
     const budget = input.maxTokens ?? 800
     return truncateToBudget(results, budget)
   }
@@ -219,6 +254,7 @@ export class BrainMemory {
       links += result.links
       conflicts += result.conflicts
       ep.status = 'consolidated'
+      ep.consolidated = true
       ep.globalConsolidated = true
       this.db.updateEpisode(ep)
       this.db.appendAudit(ep.id, ep.replayCount + 1, 'consolidated', `graph insertion: ${result.links} links`)
@@ -250,9 +286,23 @@ export class BrainMemory {
     const parsed = InsertPlanSchema.safeParse(raw)
     if (!parsed.success) return { links: 0, conflicts: 0 }
 
+    // 现有节点集合（含本批新建的），用于归一化
+    const existingNodes = new Set<string>()
+    for (const e of edges) {
+      existingNodes.add(e.from)
+      existingNodes.add(e.to)
+    }
+
     const now = Date.now()
     let conflicts = 0
-    for (const link of parsed.data.links) {
+    for (const rawLink of parsed.data.links) {
+      // 归一化：合并"张明"和"张明医生"这类重复节点
+      const from = normalizeNodeName(rawLink.from, existingNodes)
+      const to = normalizeNodeName(rawLink.to, existingNodes)
+      existingNodes.add(from)
+      existingNodes.add(to)
+      const link = { ...rawLink, from, to, relation: normalizeRelation(rawLink.relation) }
+
       // 冲突检测：同 subject+predicate 已有不同 object
       const existing = this.db.findFact(link.from, link.relation)
       if (existing && existing.object !== link.to) {
@@ -359,6 +409,36 @@ export class BrainMemory {
     return this.db.auditFor(episodeId)
   }
 
+  /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
+  getEpisode(episodeId: string): Episode | undefined {
+    return this.db.getEpisode(episodeId)
+  }
+
+  /** LLM 精排：对 top-N 候选按查询相关性重新排序，失败则保持粗排顺序 */
+  private async rerankResults(query: string, candidates: RecalledMemory[]): Promise<RecalledMemory[] | undefined> {
+    const summaryOf = (r: RecalledMemory): string => {
+      if (r.episode) return r.episode.sceneSummary.slice(0, 80)
+      if (r.fact) return `${r.fact.subject} ${r.fact.predicate} ${r.fact.object}`
+      return ''
+    }
+    const raw = await this.llm.chatJSON<unknown>(
+      rerankMessages(query, candidates.map((r, i) => ({
+        id: String(i),  // 用索引作 id，避免 uuid 太长
+        summary: summaryOf(r),
+        relevance: r.relevance,
+      }))),
+    )
+    const parsed = RerankResultSchema.safeParse(raw)
+    if (!parsed.success) return undefined
+
+    const order = parsed.data.ranking
+      .map(id => Number(id))
+      .filter(n => Number.isInteger(n) && n >= 0 && n < candidates.length)
+    if (order.length !== candidates.length) return undefined
+
+    return order.map(i => candidates[i]!)
+  }
+
   private async extractCues(messages: Array<{ role: 'user' | 'assistant'; text: string }>): Promise<CueResult> {
     const raw = await this.llm.chatJSON<unknown>(cueMessages(messages))
     const parsed = CueResultSchema.safeParse(raw)
@@ -451,6 +531,15 @@ export class BrainMemory {
 
 function dedupe(arr: string[]): string[] {
   return [...new Set(arr.map(s => s.trim()).filter(Boolean))]
+}
+
+/** 路径去重：去掉连续重复节点（激活路径末尾 + fact.subject 常重叠） */
+function dedupePath(path: string[]): string[] {
+  const out: string[] = []
+  for (const node of path) {
+    if (out[out.length - 1] !== node) out.push(node)
+  }
+  return out
 }
 
 function round(n: number): number {

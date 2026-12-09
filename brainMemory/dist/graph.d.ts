@@ -6,4 +6,21 @@ import type { Edge, GraphSketch } from './types.js';
 export declare function buildGraphSketch(edges: Edge[]): GraphSketch;
 /** 从候选节点名里预筛出跟新 episode 相关的节点（简单子串匹配，零 LLM） */
 export declare function findRelatedNodes(terms: string[], edges: Edge[], limit?: number): string[];
+/**
+ * 节点名归一化：把"张明医生"和"张明"合并成一个规范节点。
+ * 规则：现有节点与新节点互为子串时，取较短者作为规范名（先出现者优先）。
+ * 防止 LLM 为同一实体创建多个节点，稀释图连通性。
+ */
+export declare function normalizeNodeName(name: string, existingNodes: Set<string>): string;
+/** 关系名归一化：近义词归并到规范名 */
+export declare function normalizeRelation(relation: string): string;
+/**
+ * 粗排：计算一个 fact 跟查询线索的相关度加成（0~1）。
+ * 基于 predicate 关键词映射 + subject/object 字面命中。
+ */
+export declare function queryRelevanceBoost(fact: {
+    subject: string;
+    predicate: string;
+    object: string;
+}, queryTerms: string[]): number;
 //# sourceMappingURL=graph.d.ts.map

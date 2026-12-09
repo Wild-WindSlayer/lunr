@@ -49,6 +49,31 @@ export function cueMessages(messages: Array<{ role: 'user' | 'assistant'; text: 
   ]
 }
 
+export const RERANK_SYSTEM_PROMPT = `You are the memory retrieval ranker of a brain-inspired memory system.
+Given a user query and a list of candidate memories (episodes and facts), rank them by how useful they are for answering the query.
+
+Output strict JSON:
+- "ranking": array of candidate ids in order from MOST to LEAST relevant to answering the query.
+
+Rules:
+- Output ONLY the JSON object with "ranking" array.
+- Include ALL given ids exactly once in the ranking.
+- Prioritize memories containing facts directly needed to answer the query.
+- Demote memories about unrelated topics even if they are recent or high-weight.`
+
+export function rerankMessages(
+  query: string,
+  candidates: Array<{ id: string; summary: string; relevance: number }>,
+): ChatMessage[] {
+  const list = candidates
+    .map((c, i) => `${i + 1}. [${c.id}] (score=${c.relevance}) ${c.summary}`)
+    .join('\n')
+  return [
+    { role: 'system', content: RERANK_SYSTEM_PROMPT },
+    { role: 'user', content: `User query: ${query}\n\nCandidates:\n${list}` },
+  ]
+}
+
 export const GRAPH_INSERTION_SYSTEM_PROMPT = `You are the graph integration module of a brain-inspired memory system.
 A new episodic memory needs to be inserted into an existing concept graph. You are given a COMPRESSED SKETCH of the graph (hub nodes, communities) plus pre-filtered related nodes — NOT the full graph. Decide where and how this new memory connects.
 

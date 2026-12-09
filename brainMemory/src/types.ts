@@ -126,6 +126,9 @@ export interface BrainMemoryConfig {
     apiKey: string
     baseURL?: string
     model: string
+    timeoutMs?: number   // 单次请求超时，默认 300000ms（5 分钟）
+    maxTokens?: number   // 限制输出 token，防止推理模型狂吐 thinking 导致超时
+    extraBody?: Record<string, unknown>  // 透传 OpenAI 兼容参数（如关推理的字段）
   }
   decay?: {
     lambda?: number

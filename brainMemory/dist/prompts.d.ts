@@ -12,6 +12,12 @@ export declare function cueMessages(messages: Array<{
     role: 'user' | 'assistant';
     text: string;
 }>): ChatMessage[];
+export declare const RERANK_SYSTEM_PROMPT = "You are the memory retrieval ranker of a brain-inspired memory system.\nGiven a user query and a list of candidate memories (episodes and facts), rank them by how useful they are for answering the query.\n\nOutput strict JSON:\n- \"ranking\": array of candidate ids in order from MOST to LEAST relevant to answering the query.\n\nRules:\n- Output ONLY the JSON object with \"ranking\" array.\n- Include ALL given ids exactly once in the ranking.\n- Prioritize memories containing facts directly needed to answer the query.\n- Demote memories about unrelated topics even if they are recent or high-weight.";
+export declare function rerankMessages(query: string, candidates: Array<{
+    id: string;
+    summary: string;
+    relevance: number;
+}>): ChatMessage[];
 export declare const GRAPH_INSERTION_SYSTEM_PROMPT = "You are the graph integration module of a brain-inspired memory system.\nA new episodic memory needs to be inserted into an existing concept graph. You are given a COMPRESSED SKETCH of the graph (hub nodes, communities) plus pre-filtered related nodes \u2014 NOT the full graph. Decide where and how this new memory connects.\n\nOutput strict JSON:\n- \"links\": array of edges to add, each with:\n  - \"from\": string \u2014 source node (prefer \"\u7528\u6237\" for personal facts, or an entity from the episode)\n  - \"to\": string \u2014 target node (use an EXISTING node from the sketch/related nodes when possible, or a new one if necessary)\n  - \"relation\": string \u2014 short relation (e.g. has_condition, need_department, lives_in, prefers)\n  - \"weight\": number 0..1 \u2014 confidence of this link\n- \"reasoning\": string \u2014 brief explanation of where this episode was inserted and why.\n\nRules:\n- Output ONLY the JSON object.\n- Reuse existing nodes from the sketch / related nodes when they refer to the same concept. Do NOT create a near-duplicate node (e.g. if \"\u7701\u53E3\u8154\" exists, use it, don't create \"\u5E7F\u4E1C\u7701\u53E3\u8154\u533B\u9662\" unless clearly different).\n- Use \"\u7528\u6237\" as the subject for personal facts so all personal memories connect through one hub.\n- Only output links actually supported by the episode. If nothing connects, return {\"links\": [], \"reasoning\": \"...\"}.\n- Keep links to 1-5 per episode. Quality over quantity.";
 export declare function graphInsertionMessages(episode: {
     summary: string;
