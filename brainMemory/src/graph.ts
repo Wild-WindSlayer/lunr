@@ -130,6 +130,29 @@ export function normalizeRelation(relation: string): string {
   return RELATION_ALIASES[key] ?? key
 }
 
+/** 多值关系：同一 subject 可以有多个 object，不应判冲突 */
+const MULTI_VALUED_RELATIONS = new Set([
+  'treated_by',      // 用户可以有多个医生
+  'treated_at',      // 可以去多家医院
+  'visited',
+  'mentioned_with',
+  'knows',
+  'prefers',         // 可以有多个偏好
+  'needs_transport_to',
+  'route_to',
+  'nearby',
+  'nearby_landmark',
+  'has_appointment', // 可以有多个预约
+  'allergic_to',
+  'owns',
+  'uses',
+])
+
+/** 是否多值关系（多值关系不触发"同 subject+predicate 不同 object"冲突） */
+export function isMultiValuedRelation(relation: string): boolean {
+  return MULTI_VALUED_RELATIONS.has(relation.toLowerCase().trim())
+}
+
 /** 查询关键词 → 相关 predicate 的映射（粗排用，纯算法零成本） */
 const QUERY_PREDICATE_HINTS: Record<string, string[]> = {
   '医生': ['treated_by', 'saw_doctor', 'consulted'],

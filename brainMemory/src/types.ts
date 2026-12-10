@@ -14,6 +14,7 @@ export const EpisodeSchema = z.object({
   status: z.enum(['active', 'cold', 'consolidated']),
   consolidated: z.boolean(),
   globalConsolidated: z.boolean(),
+  fullContent: z.string().optional(),   // 本轮对话原文（JSON），供按需展开
   version: z.number().int().positive(),
   supersedes: z.string().nullable(),
   worthRemembering: z.boolean(),
@@ -86,6 +87,7 @@ export interface RecalledMemory {
   relevance: number
   reason: string
   path?: string[]
+  fullContent?: string   // includeFull=true 时带出的原文
 }
 
 /** 图轮廓：整张概念图的压缩视图，供 LLM 做插入决策，避免全量边比较 */
@@ -118,6 +120,8 @@ export interface RecallInput {
   text: string
   sessionId?: string
   maxTokens?: number
+  maxResults?: number   // 最多返回多少条记忆，默认不限制（由 maxTokens 控制）
+  includeFull?: boolean // 是否把命中的 episode 原文一起返回，默认 false（省 token）
 }
 
 export interface BrainMemoryConfig {

@@ -5,7 +5,8 @@
 - [readme.md](readme.md) — 设计原理、架构总览、落地路线、公开 API（本文件）
 - [docs/flow.md](docs/flow.md) — **引擎流程：输入时做了什么，输出时做了什么**（推荐先读）
 - [docs/data-model.md](docs/data-model.md) — **数据模型与关键概念**：sessionId 语义、一轮对话约束、消息数组结构、所有字段含义、常见误区
-- [verify/compare.ts](verify/compare.ts) — **真实 API 对比验证**：带记忆 vs 不带记忆的回答差异（填 key 后 `npm run verify`）
+- [verify/compare.ts](verify/compare.ts) — 真实 API 对比验证：带记忆 vs 不带记忆（`npm run verify`）
+- [verify/scenarios.ts](verify/scenarios.ts) — **大数据量真实场景验证**：30 条话题打乱的用户消息、LLM 真实回复、6 个跨主题问题（`npm run verify:scenarios`）
 
 ## 结论先说
 
@@ -229,7 +230,7 @@ w = base × (1 + emotion × k_emotion) × (1 + ln(1 + replay)) × exp(-λ × Δt
 1. **v1 ✅ 完成**：`encode` + `recall` 闭环。情景事件表（SQLite）+ 权重衰减字段 + 标签检索 + LLM 编码器 + 审计表。
 2. **v2 ✅ 完成**：离线巩固任务，自动提炼语义事实，写入语义表；`decay()` 冷归档。
 3. **v3 ✅ 完成**：概念图——图插入模型（图摘要 + 预筛 + LLM 插入计划，新记忆直接接入整体图）+ 扩散激活联想（多轮迭代/衰减/阈值截断）+ 语义事实冲突检测与决议（`conflicts()` / `resolveConflict()`）。
-4. **v4 ⚠️ 部分**：记忆重构合并已实现（`encode()` 自动判断合并，版本链 + 审计 + 旧版本不召回）；**多模态线索、向量兜底、程序记忆未做**。
+4. **v4 ⚠️ 部分**：记忆重构合并（`encode()` 自动判断合并，版本链 + 审计 + 旧版本不召回）、摘要+原文分离（`fullContent` / `includeFull` / `getFullContent`）已实现；**多模态线索、程序记忆未做；向量兜底明确不做**（按你的决定，走 BM25F + 扩散激活路线）。
 
 # 公开 API（v1）
 
@@ -245,9 +246,17 @@ const memory = new BrainMemory({
 await memory.encode({ sessionId: 's1', messages: [...] })
 
 // 召回：用户输入 → 可注入上下文的文本块
-const recalled = await memory.recall({ text: '挂号', sessionId: 's1' })
+const recalled = await memory.recall({
+  text: '挂号',
+  sessionId: 's1',
+  maxResults: 15,      // 最多返回多少条（可选，不传则由 maxTokens 控制）
+  includeFull: false,  // 是否带出原文（可选，默认 false 省 token）
+})
 
-// 巩固 / 衰减（v2 实现）
+// 按需展开原文（细节层）
+const fullMessages = memory.getFullContent(episodeId)  // → [{ role, text }, ...]
+
+// 巩固 / 衰减
 await memory.consolidate()
 await memory.decay()
 

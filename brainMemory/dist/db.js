@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS episodes (
   consolidated INTEGER NOT NULL DEFAULT 0,
   global_consolidated INTEGER NOT NULL DEFAULT 0,
   version INTEGER NOT NULL DEFAULT 1,
-  supersedes TEXT
+  supersedes TEXT,
+  full_content TEXT
 );
 
 CREATE TABLE IF NOT EXISTS facts (
@@ -115,6 +116,7 @@ function toEpisode(row) {
         status: row['status'],
         consolidated: row['consolidated'] === 1,
         globalConsolidated: row['global_consolidated'] === 1,
+        fullContent: row['full_content'] ?? undefined,
         version: row['version'] ?? 1,
         supersedes: row['supersedes'] ?? null,
         worthRemembering: true,
@@ -179,6 +181,12 @@ export class MemoryDB {
         catch {
             // 列已存在，忽略
         }
+        try {
+            this.db.exec('ALTER TABLE episodes ADD COLUMN full_content TEXT');
+        }
+        catch {
+            // 列已存在，忽略
+        }
     }
     close() {
         this.db.close();
@@ -187,9 +195,9 @@ export class MemoryDB {
         this.db.prepare(`
       INSERT INTO episodes (id, session_id, created_at, scene_summary, entities, cue_tags,
         base_weight, emotion_bias, replay_count, last_activate, status, consolidated,
-        global_consolidated, version, supersedes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(e.id, e.sessionId, e.createdAt, e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.globalConsolidated ? 1 : 0, e.version, e.supersedes);
+        global_consolidated, version, supersedes, full_content)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(e.id, e.sessionId, e.createdAt, e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.globalConsolidated ? 1 : 0, e.version, e.supersedes, e.fullContent ?? null);
         this.appendAudit(e.id, 1, 'created', JSON.stringify(e));
     }
     getEpisode(id) {
@@ -200,9 +208,9 @@ export class MemoryDB {
         this.db.prepare(`
       UPDATE episodes SET scene_summary=?, entities=?, cue_tags=?, base_weight=?,
         emotion_bias=?, replay_count=?, last_activate=?, status=?, consolidated=?,
-        global_consolidated=?, version=?, supersedes=?
+        global_consolidated=?, version=?, supersedes=?, full_content=?
       WHERE id = ?
-    `).run(e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.globalConsolidated ? 1 : 0, e.version, e.supersedes, e.id);
+    `).run(e.sceneSummary, JSON.stringify(e.entities), JSON.stringify(e.cueTags), e.baseWeight, e.emotionBias, e.replayCount, e.lastActivate, e.status, e.consolidated ? 1 : 0, e.globalConsolidated ? 1 : 0, e.version, e.supersedes, e.fullContent ?? null, e.id);
     }
     allEpisodes(status) {
         const rows = status
@@ -284,6 +292,11 @@ export class MemoryDB {
     /** 查找同 subject+predicate 的已有事实（冲突检测用） */
     findFact(subject, predicate) {
         const row = this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? ORDER BY confidence DESC LIMIT 1').get(subject, predicate);
+        return row ? toFact(row) : undefined;
+    }
+    /** 按三元组精确查找事实（多值关系判重用） */
+    findFactByTriple(subject, predicate, object) {
+        const row = this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? AND object = ? LIMIT 1').get(subject, predicate, object);
         return row ? toFact(row) : undefined;
     }
     updateFact(f) {

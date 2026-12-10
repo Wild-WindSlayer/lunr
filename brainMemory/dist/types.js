@@ -13,6 +13,7 @@ export const EpisodeSchema = z.object({
     status: z.enum(['active', 'cold', 'consolidated']),
     consolidated: z.boolean(),
     globalConsolidated: z.boolean(),
+    fullContent: z.string().optional(), // 本轮对话原文（JSON），供按需展开
     version: z.number().int().positive(),
     supersedes: z.string().nullable(),
     worthRemembering: z.boolean(),

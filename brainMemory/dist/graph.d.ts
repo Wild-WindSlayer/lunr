@@ -14,6 +14,8 @@ export declare function findRelatedNodes(terms: string[], edges: Edge[], limit?:
 export declare function normalizeNodeName(name: string, existingNodes: Set<string>): string;
 /** 关系名归一化：近义词归并到规范名 */
 export declare function normalizeRelation(relation: string): string;
+/** 是否多值关系（多值关系不触发"同 subject+predicate 不同 object"冲突） */
+export declare function isMultiValuedRelation(relation: string): boolean;
 /**
  * 粗排：计算一个 fact 跟查询线索的相关度加成（0~1）。
  * 基于 predicate 关键词映射 + subject/object 字面命中。

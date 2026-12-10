@@ -17,6 +17,7 @@ export declare const EpisodeSchema: z.ZodObject<{
     }>;
     consolidated: z.ZodBoolean;
     globalConsolidated: z.ZodBoolean;
+    fullContent: z.ZodOptional<z.ZodString>;
     version: z.ZodNumber;
     supersedes: z.ZodNullable<z.ZodString>;
     worthRemembering: z.ZodBoolean;
@@ -89,6 +90,7 @@ export interface RecalledMemory {
     relevance: number;
     reason: string;
     path?: string[];
+    fullContent?: string;
 }
 /** 图轮廓：整张概念图的压缩视图，供 LLM 做插入决策，避免全量边比较 */
 export interface GraphSketch {
@@ -124,6 +126,8 @@ export interface RecallInput {
     text: string;
     sessionId?: string;
     maxTokens?: number;
+    maxResults?: number;
+    includeFull?: boolean;
 }
 export interface BrainMemoryConfig {
     dbPath: string;

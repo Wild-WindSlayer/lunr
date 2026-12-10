@@ -124,7 +124,10 @@ type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 | `globalConsolidated` | boolean | 是否已插入概念图（图插入完成后置 true） | 皮层整合标记 |
 | `version` | number | 版本号（重构合并时 +1） | 记忆重构的版本链 |
 | `supersedes` | string \| null | 指向被取代的旧版本 id | 版本链指针 |
+| `fullContent` | string \| undefined | 本轮对话原文（JSON 消息数组），存 SQLite `full_content` 列 | 情景的"细节层" |
 | `worthRemembering` | boolean | 是否值得记忆（过滤结果） | 注意力过滤 |
+
+**摘要 + 原文分离**：`sceneSummary` 是浓缩摘要（用于检索/图联想/排序），`fullContent` 是完整原文（用于按需展开细节）。对应人脑的两阶段回忆——先浮现梗概，被追问时才展开细节。默认 `recall()` 不返回原文（省 token），`includeFull: true` 或 `getFullContent(id)` 可取。重构合并时新旧原文拼接成时间线。
 
 **status 三态**：
 - `active` — 常规召回池
@@ -166,6 +169,10 @@ type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 
 巩固时检测到"同 subject+predicate，object 不同"就记一条冲突，**不自动覆盖**。
 
+**单值 vs 多值关系**：不是所有关系都适用"一 subject 一 object"——
+- **单值**（`lives_in`、`has_condition` 等）：同键不同值 = 真冲突（如先住天河后改越秀）
+- **多值**（`treated_by`、`visited`、`prefers`、`has_appointment` 等）：同一主体可有多个值（多个医生/医院/偏好），按 `(subject, predicate, object)` 三元组判重，**不记冲突**
+
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `id` | string(uuid) | 唯一标识 |
@@ -203,6 +210,7 @@ type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 | `relevance` | number | 相关度分数 |
 | `reason` | string | 召回来源（`graph-association` / `cue-match`） |
 | `path` | string[] \| undefined | 图联想路径（可选） |
+| `fullContent` | string \| undefined | 原文（`includeFull=true` 时带出） |
 
 ---
 
@@ -227,7 +235,9 @@ interface EncodeInput {
 interface RecallInput {
   text: string              // 当前用户输入（唤起线索）
   sessionId?: string        // 传则限定该对话，不传则跨所有对话
-  maxTokens?: number        // 注入预算，默认 800
+  maxTokens?: number        // 注入 token 预算，默认 800
+  maxResults?: number       // 最多返回条数，默认不限制（只由 maxTokens 控制）
+  includeFull?: boolean     // 是否带出原文 fullContent，默认 false（省 token）
 }
 ```
 
@@ -240,6 +250,9 @@ interface BrainMemoryConfig {
     apiKey: string
     baseURL?: string                    // 默认 https://api.deepseek.com
     model: string
+    timeoutMs?: number                  // 单次请求超时，默认 300000ms
+    maxTokens?: number                  // 限制输出 token，防推理模型超时
+    extraBody?: Record<string, unknown> // 透传 OpenAI 兼容参数（如关推理字段）
   }
   decay?: {
     lambda?: number                     // 衰减常数，默认 0.01（半衰期约 69 天）

@@ -30,6 +30,8 @@ export declare class BrainMemory {
         links: number;
         conflicts: number;
     }>;
+    /** 持久化一条边（含冲突检测），返回是否产生冲突 */
+    private persistLink;
     /** v3：列出冲突记录 */
     conflicts(status?: Conflict['status']): Promise<Conflict[]>;
     /** v3：决议冲突。take-existing 保留旧事实 / take-proposed 用新 object 覆盖 / custom 自定义 */
@@ -49,6 +51,11 @@ export declare class BrainMemory {
     }[]>;
     /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
     getEpisode(episodeId: string): Episode | undefined;
+    /** 按 id 读取记忆原文（结构化消息数组）。用于按需展开细节，不进常规召回。 */
+    getFullContent(episodeId: string): Array<{
+        role: string;
+        text: string;
+    }> | undefined;
     /** LLM 精排：对 top-N 候选按查询相关性重新排序，失败则保持粗排顺序 */
     private rerankResults;
     private extractCues;

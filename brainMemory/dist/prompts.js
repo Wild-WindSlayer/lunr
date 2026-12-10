@@ -75,10 +75,11 @@ Output strict JSON:
 
 Rules:
 - Output ONLY the JSON object.
+- CRITICAL COVERAGE: Every entity listed in the episode's "entities" field MUST appear in at least one link (as "from" or "to"). Do NOT silently drop entities. If an entity is a person, connect it with treated_by / knows / mentioned_with. If a place, connect with visited / lives_in / route_to. If a time, connect with has_appointment / occurred_at.
 - Reuse existing nodes from the sketch / related nodes when they refer to the same concept. Do NOT create a near-duplicate node (e.g. if "省口腔" exists, use it, don't create "广东省口腔医院" unless clearly different).
 - Use "用户" as the subject for personal facts so all personal memories connect through one hub.
 - Only output links actually supported by the episode. If nothing connects, return {"links": [], "reasoning": "..."}.
-- Keep links to 1-5 per episode. Quality over quantity.`;
+- Keep links to 1-8 per episode (up to 8 to allow full entity coverage). Quality over quantity.`;
 export function graphInsertionMessages(episode, sketch, relatedNodes) {
     const hubs = sketch.hubs.map(h => `  ${h.node} (degree ${h.degree})`).join('\n') || '  (empty)';
     const communities = sketch.communities
@@ -95,7 +96,7 @@ export function graphInsertionMessages(episode, sketch, relatedNodes) {
         { role: 'system', content: GRAPH_INSERTION_SYSTEM_PROMPT },
         {
             role: 'user',
-            content: `Current graph sketch:\n${sketchText}\n\nNew episode to insert:\n  Summary: ${episode.summary}\n  Entities: ${episode.entities.join(', ')}\n  Cues: ${episode.cueTags.join(', ')}`,
+            content: `Current graph sketch:\n${sketchText}\n\nNew episode to insert:\n  Summary: ${episode.summary}\n  Entities (each MUST be covered by a link): ${episode.entities.join(', ')}\n  Cues: ${episode.cueTags.join(', ')}`,
         },
     ];
 }

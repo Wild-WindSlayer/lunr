@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { MemoryDB } from './db.js';
 import { LLMClient } from './llm.js';
 import { encodeMessages, cueMessages, revisionMessages, graphInsertionMessages, rerankMessages, } from './prompts.js';
-import { buildGraphSketch, findRelatedNodes, normalizeNodeName, normalizeRelation, queryRelevanceBoost, } from './graph.js';
+import { buildGraphSketch, findRelatedNodes, normalizeNodeName, normalizeRelation, queryRelevanceBoost, isMultiValuedRelation, } from './graph.js';
 import { EpisodeSchema, SemanticFactSchema, RevisionResultSchema, InsertPlanSchema, } from './types.js';
 const EncodeResultSchema = z.object({
     worthRemembering: z.boolean(),
@@ -57,7 +57,7 @@ export class BrainMemory {
             }))));
             const revParsed = RevisionResultSchema.safeParse(revRaw);
             if (revParsed.success && revParsed.data.shouldRevise && revParsed.data.targetId) {
-                const revised = this.applyRevision(revParsed.data, candidates, result, input.sessionId, now);
+                const revised = this.applyRevision(revParsed.data, candidates, result, input.sessionId, now, JSON.stringify(input.messages));
                 if (revised)
                     return revised;
             }
@@ -77,6 +77,7 @@ export class BrainMemory {
             status: 'active',
             consolidated: false,
             globalConsolidated: false,
+            fullContent: JSON.stringify(input.messages),
             version: 1,
             supersedes: null,
             worthRemembering: true,
@@ -86,7 +87,7 @@ export class BrainMemory {
         return episode;
     }
     /** 应用重构合并：新建版本条目，supersedes 指向旧版本，审计链完整保留 */
-    applyRevision(rev, candidates, encoded, sessionId, now) {
+    applyRevision(rev, candidates, encoded, sessionId, now, newFullContent) {
         const target = candidates.find(e => e.id === rev.targetId);
         if (!target)
             return undefined;
@@ -104,6 +105,8 @@ export class BrainMemory {
             status: target.status,
             consolidated: target.consolidated,
             globalConsolidated: target.globalConsolidated,
+            // 原文合并：旧版本原文 + 新版原文（拼接成一条时间线）
+            fullContent: mergeFullContent(target.fullContent, newFullContent),
             version: target.version + 1,
             supersedes: target.id,
             worthRemembering: true,
@@ -162,13 +165,18 @@ export class BrainMemory {
                     coveredByFact.add(srcId);
             }
         }
-        // 4. 情景记忆条目（跳过已被 graph-association 覆盖的 sourceEpisode）
+        // 4. 情景记忆条目
+        const queryTerms = dedupe([...cues.cues, ...cues.entities]);
         for (const ep of episodes) {
             if (seen.has(ep.id))
                 continue;
             const baseWeight = this.currentWeight(ep);
+            // 查询相关性加成：episode 的标签/实体跟当前问题越匹配，排越前
+            // （纯权重排序会把"朋友请吃饭"排在"上海出差"前面——它权重高但跟问题无关）
+            const epBoost = queryRelevanceBoost({ subject: ep.entities.join(' '), predicate: '', object: ep.cueTags.join(' ') }, queryTerms);
             // 已被语义事实覆盖的 episode 降权（事实优先，episode 作细节补充）
-            const weight = coveredByFact.has(ep.id) ? round(baseWeight * 0.7) : baseWeight;
+            const coveredFactor = coveredByFact.has(ep.id) ? 0.7 : 1;
+            const weight = round(baseWeight * (0.5 + epBoost) * coveredFactor);
             if (weight < minRelevance)
                 continue;
             seen.add(ep.id);
@@ -176,6 +184,7 @@ export class BrainMemory {
                 episode: ep,
                 relevance: round(weight),
                 reason: coveredByFact.has(ep.id) ? 'cue-match (fact-covered)' : 'cue-match',
+                ...(input.includeFull && ep.fullContent ? { fullContent: ep.fullContent } : {}),
             });
             // 赫布法则：成功唤起，回放次数 +1
             ep.replayCount += 1;
@@ -193,7 +202,10 @@ export class BrainMemory {
                 results.splice(0, 5, ...ranked);
             }
         }
-        // 7. 截断到 maxTokens 预算
+        // 7. 截断：先按条数上限（使用者可配），再按 token 预算
+        if (input.maxResults !== undefined && input.maxResults > 0) {
+            results.length = Math.min(results.length, input.maxResults);
+        }
         const budget = input.maxTokens ?? 800;
         return truncateToBudget(results, budget);
     }
@@ -241,59 +253,107 @@ export class BrainMemory {
         }
         const now = Date.now();
         let conflicts = 0;
+        let written = 0;
+        const coveredNodes = new Set();
+        // 写入 LLM 输出的 links
         for (const rawLink of parsed.data.links) {
-            // 归一化：合并"张明"和"张明医生"这类重复节点
             const from = normalizeNodeName(rawLink.from, existingNodes);
             const to = normalizeNodeName(rawLink.to, existingNodes);
             existingNodes.add(from);
             existingNodes.add(to);
+            coveredNodes.add(from);
+            coveredNodes.add(to);
             const link = { ...rawLink, from, to, relation: normalizeRelation(rawLink.relation) };
-            // 冲突检测：同 subject+predicate 已有不同 object
-            const existing = this.db.findFact(link.from, link.relation);
-            if (existing && existing.object !== link.to) {
-                this.db.insertConflict({
-                    id: randomUUID(),
-                    factId: existing.id,
-                    subject: link.from,
-                    predicate: link.relation,
-                    existingObject: existing.object,
-                    proposedObject: link.to,
-                    existingConfidence: existing.confidence,
-                    proposedConfidence: link.weight,
-                    status: 'pending',
-                    resolution: null,
-                    createdAt: now,
-                    resolvedAt: null,
-                });
+            const conflict = this.persistLink(link, episode.id, now);
+            if (conflict)
                 conflicts += 1;
+            else
+                written += 1;
+        }
+        // 完整性校验：LLM 可能漏掉某些实体，用确定性规则补边，确保每个实体都进图
+        for (const entity of episode.entities) {
+            const norm = normalizeNodeName(entity, existingNodes);
+            if (coveredNodes.has(norm))
                 continue;
-            }
-            if (existing) {
-                existing.sourceEpisodes = dedupe([...existing.sourceEpisodes, episode.id]);
-                existing.confidence = round(Math.max(existing.confidence, link.weight));
-                existing.updatedAt = now;
-                this.db.updateFact(existing);
+            // 孤立实体 → 只补一条弱关联边到"用户"枢纽，让图连通
+            // 不写 facts、不触发冲突检测：mentioned_with 只是结构连通，不是可召回的事实
+            this.db.upsertEdge({
+                from: '用户', to: norm, relation: 'mentioned_with', weight: 0.5, createdAt: now,
+            });
+            coveredNodes.add(norm);
+            existingNodes.add(norm);
+            written += 1;
+        }
+        return { links: written, conflicts };
+    }
+    /** 持久化一条边（含冲突检测），返回是否产生冲突 */
+    persistLink(link, episodeId, now) {
+        // 多值关系（用户可以有多个医生/医院/偏好）：按三元组判重，不判冲突
+        if (isMultiValuedRelation(link.relation)) {
+            const triple = this.db.findFactByTriple(link.from, link.relation, link.to);
+            if (triple) {
+                triple.sourceEpisodes = dedupe([...triple.sourceEpisodes, episodeId]);
+                triple.confidence = round(Math.max(triple.confidence, link.weight));
+                triple.updatedAt = now;
+                this.db.updateFact(triple);
             }
             else {
                 const fact = {
-                    id: randomUUID(),
-                    subject: link.from,
-                    predicate: link.relation,
-                    object: link.to,
-                    confidence: link.weight,
-                    sourceEpisodes: [episode.id],
-                    createdAt: now,
-                    updatedAt: now,
+                    id: randomUUID(), subject: link.from, predicate: link.relation, object: link.to,
+                    confidence: link.weight, sourceEpisodes: [episodeId], createdAt: now, updatedAt: now,
                 };
                 SemanticFactSchema.parse(fact);
                 this.db.insertFact(fact);
             }
             this.db.upsertEdge({
-                from: link.from, to: link.to, relation: link.relation,
-                weight: link.weight, createdAt: now,
+                from: link.from, to: link.to, relation: link.relation, weight: link.weight, createdAt: now,
             });
+            return false;
         }
-        return { links: parsed.data.links.length - conflicts, conflicts };
+        // 单值关系：同 subject+predicate 不同 object = 真冲突（如先住天河后改越秀）
+        const existing = this.db.findFact(link.from, link.relation);
+        if (existing && existing.object !== link.to) {
+            this.db.insertConflict({
+                id: randomUUID(),
+                factId: existing.id,
+                subject: link.from,
+                predicate: link.relation,
+                existingObject: existing.object,
+                proposedObject: link.to,
+                existingConfidence: existing.confidence,
+                proposedConfidence: link.weight,
+                status: 'pending',
+                resolution: null,
+                createdAt: now,
+                resolvedAt: null,
+            });
+            return true;
+        }
+        if (existing) {
+            existing.sourceEpisodes = dedupe([...existing.sourceEpisodes, episodeId]);
+            existing.confidence = round(Math.max(existing.confidence, link.weight));
+            existing.updatedAt = now;
+            this.db.updateFact(existing);
+        }
+        else {
+            const fact = {
+                id: randomUUID(),
+                subject: link.from,
+                predicate: link.relation,
+                object: link.to,
+                confidence: link.weight,
+                sourceEpisodes: [episodeId],
+                createdAt: now,
+                updatedAt: now,
+            };
+            SemanticFactSchema.parse(fact);
+            this.db.insertFact(fact);
+        }
+        this.db.upsertEdge({
+            from: link.from, to: link.to, relation: link.relation,
+            weight: link.weight, createdAt: now,
+        });
+        return false;
     }
     /** v3：列出冲突记录 */
     async conflicts(status) {
@@ -349,6 +409,18 @@ export class BrainMemory {
     /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
     getEpisode(episodeId) {
         return this.db.getEpisode(episodeId);
+    }
+    /** 按 id 读取记忆原文（结构化消息数组）。用于按需展开细节，不进常规召回。 */
+    getFullContent(episodeId) {
+        const ep = this.db.getEpisode(episodeId);
+        if (!ep?.fullContent)
+            return undefined;
+        try {
+            return JSON.parse(ep.fullContent);
+        }
+        catch {
+            return undefined;
+        }
     }
     /** LLM 精排：对 top-N 候选按查询相关性重新排序，失败则保持粗排顺序 */
     async rerankResults(query, candidates) {
@@ -458,6 +530,20 @@ export class BrainMemory {
 }
 function dedupe(arr) {
     return [...new Set(arr.map(s => s.trim()).filter(Boolean))];
+}
+/** 合并新旧原文：都是 JSON 数组字符串，拼成一条对话时间线 */
+function mergeFullContent(oldContent, newContent) {
+    if (!oldContent)
+        return newContent;
+    try {
+        const oldMessages = JSON.parse(oldContent);
+        const newMessages = JSON.parse(newContent);
+        return JSON.stringify([...oldMessages, ...newMessages]);
+    }
+    catch {
+        // 解析失败时简单拼接（兜底）
+        return oldContent + '\n' + newContent;
+    }
 }
 /** 路径去重：去掉连续重复节点（激活路径末尾 + fact.subject 常重叠） */
 function dedupePath(path) {
