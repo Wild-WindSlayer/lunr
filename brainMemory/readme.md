@@ -8,6 +8,8 @@
 - [verify/compare.ts](verify/compare.ts) — 真实 API 对比验证：带记忆 vs 不带记忆（`npm run verify`）
 - [verify/scenarios.ts](verify/scenarios.ts) — **大数据量真实场景验证**：30 条话题打乱的用户消息、LLM 真实回复、6 个跨主题问题（`npm run verify:scenarios`）
 
+**基于此引擎的应用**：[`../chatbot/`](../chatbot/README.md) — 日常闲聊机器人（完整会话日志 + 异步记忆 + 凌晨定时巩固 + 最近原文兜底）
+
 ## 结论先说
 
 可以**仿照人脑记忆的机制做一套工程方案**，但要分清两件事：

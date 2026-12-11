@@ -1,0 +1,28 @@
+[Unit]
+Description=lunr-chatbot (brain-inspired memory chat service)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=chatbot
+Group=chatbot
+WorkingDirectory=/opt/lunr/chatbot
+EnvironmentFile=/opt/lunr/chatbot/.env
+ExecStart=/usr/bin/node dist/web.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=40
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=lunr-chatbot
+
+# 安全加固（可选，按需注释）
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/lunr/chatbot/data
+
+[Install]
+WantedBy=multi-user.target

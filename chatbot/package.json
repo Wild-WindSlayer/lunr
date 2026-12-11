@@ -1,0 +1,26 @@
+{
+  "name": "lunr-chatbot",
+  "version": "0.1.0",
+  "description": "Daily chat bot with brain-inspired memory engine",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "web": "tsx src/web.ts",
+    "build": "tsc -p tsconfig.json",
+    "serve": "node dist/web.js",
+    "start:prod": "npm run build && npm run serve"
+  },
+  "dependencies": {
+    "lunr-memory": "file:../brainMemory",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.23.13",
+    "typescript": "^6.0.3"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "MIT"
+}
