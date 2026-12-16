@@ -118,9 +118,9 @@ export class ChatEngine {
     if (this.worker) await this.worker.runConsolidation(sessionId)
   }
 
-  /** 概念图快照（Web 可视化用，按会话隔离） */
-  graph(sessionId: string): { nodes: Array<{ id: string; degree: number }>; edges: Array<{ from: string; to: string; relation: string; weight: number }> } {
-    return this.memory?.graph(sessionId) ?? { nodes: [], edges: [] }
+  /** 记忆全景快照（Web 可视化用，按会话隔离） */
+  graph(sessionId: string): ReturnType<BrainMemory['graph']> {
+    return this.memory?.graph(sessionId) ?? { nodes: [], edges: [], episodes: [] }
   }
 
   /** 列出所有会话（Web 下拉框用） */

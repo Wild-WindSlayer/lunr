@@ -80,14 +80,33 @@
   #graph-header h2 { font-size: 16px; font-weight: 600; }
   #graph-stats { font-size: 12px; color: #888; font-weight: normal; margin-left: 8px; }
   #graph-close { padding: 5px 12px; font-size: 12px; }
-  #graph-hint { padding: 8px 20px; font-size: 11px; color: #999; }
-  #graph-svg { flex: 1; width: 100%; overflow: hidden; touch-action: none; cursor: grab; }
+  #graph-hint { padding: 8px 20px; font-size: 11px; color: #999; display: flex; align-items: center; gap: 4px; }
+  .legend { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
+  .legend-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .legend-square { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  #graph-body { flex: 1; display: flex; min-height: 0; }
+  #graph-svg { flex: 1; height: 100%; overflow: hidden; touch-action: none; cursor: grab; }
   #graph-svg:active { cursor: grabbing; }
   #graph-svg .edge { stroke: #c8ccd4; }
-  #graph-svg .edge-label { font-size: 9px; fill: #999; text-anchor: middle; }
+  #graph-svg .edge-label { font-size: 9px; fill: #666; text-anchor: middle; font-family: sans-serif; }
+  #graph-svg .edge-label-bg { fill: #ffffff; stroke: #e8e8ec; stroke-width: 0.5; }
+  #graph-svg .edge-label-group { pointer-events: none; }
   #graph-svg .node { cursor: pointer; }
-  #graph-svg .node circle { stroke: #fff; stroke-width: 2; }
+  #graph-svg .node circle, #graph-svg .node rect { stroke: #fff; stroke-width: 2; }
+  #graph-svg .node.episode rect { stroke: #fff; stroke-width: 2; }
   #graph-svg .node text { font-size: 10px; fill: #333; text-anchor: middle; pointer-events: none; }
+  #graph-detail {
+    width: 340px; flex-shrink: 0; border-left: 1px solid #e2e2e6; background: #fafafa;
+    padding: 18px; overflow-y: auto; font-size: 13px; line-height: 1.6;
+  }
+  #graph-detail-empty { color: #aaa; text-align: center; margin-top: 40px; }
+  .detail-kind { font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: .5px; }
+  .detail-title { font-size: 15px; font-weight: 600; margin: 6px 0 12px; word-break: break-all; }
+  .detail-row { margin: 8px 0; }
+  .detail-row b { color: #666; font-weight: 500; font-size: 12px; }
+  .detail-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .detail-tag { background: #e8eaf0; color: #555; padding: 2px 7px; border-radius: 10px; font-size: 11px; }
+  .detail-summary { background: #fff; border: 1px solid #e2e2e6; border-radius: 6px; padding: 10px; margin: 10px 0; }
   #graph-empty { padding: 40px; text-align: center; color: #999; font-size: 14px; }
 </style>
 </head>
@@ -106,12 +125,21 @@
   <!-- 知识图谱全屏面板 -->
   <div id="graph-panel">
     <div id="graph-header">
-      <h2>🕸 知识图谱 <span id="graph-stats"></span></h2>
+      <h2>🧠 记忆图谱 <span id="graph-stats"></span></h2>
       <button id="graph-close">关闭 ✕</button>
     </div>
-    <div id="graph-hint">拖动节点可调整位置 · 滚轮缩放 · 节点越大连线越多</div>
-    <svg id="graph-svg"></svg>
-    <div id="graph-empty" style="display:none">暂无图谱数据。先聊几句、跑一次"巩固记忆"后，概念网络会在这里显示。</div>
+    <div id="graph-hint">
+      <span class="legend"><span class="legend-dot" style="background:#4a90d9"></span>语义概念</span>
+      <span class="legend"><span class="legend-square" style="background:#e8913a"></span>情景记忆</span>
+      <span style="margin-left:12px">拖动节点调整位置 · 滚轮缩放 · 点击节点看详情</span>
+    </div>
+    <div id="graph-body">
+      <svg id="graph-svg"></svg>
+      <div id="graph-detail">
+        <div id="graph-detail-empty">点击任意节点查看详情</div>
+      </div>
+    </div>
+    <div id="graph-empty" style="display:none">暂无记忆。先聊几句再打开这里。</div>
   </div>
 
   <div id="input-area">
@@ -341,7 +369,8 @@ function el(tag, attrs) {
 
 function renderGraph() {
   graphSvg.innerHTML = ''
-  if (!graphData || graphData.nodes.length === 0) {
+  const episodes = graphData?.episodes ?? []
+  if (!graphData || (graphData.nodes.length === 0 && episodes.length === 0)) {
     graphEmpty.style.display = 'block'
     graphSvg.style.display = 'none'
     return
@@ -351,44 +380,107 @@ function renderGraph() {
 
   const w = graphSvg.clientWidth || 900
   const h = graphSvg.clientHeight || 600
-  graphNodes = graphData.nodes.map(n => ({ ...n }))
-  layout(graphNodes, graphData.edges, w, h)
+
+  // 语义节点（圆形）+ 情景记忆节点（方形）
+  graphNodes = graphData.nodes.map(n => ({ ...n, kind: 'concept' }))
+  for (const ep of episodes) {
+    graphNodes.push({
+      id: 'ep:' + ep.id, kind: 'episode', episode: ep,
+      degree: (ep.entities?.length ?? 0) + (ep.cueTags?.length ?? 0),
+      label: ep.summary.slice(0, 14),
+    })
+  }
+
+  // 语义边 + episode→entity 关联边（虚线）
+  const allEdges = graphData.edges.map(e => ({ ...e }))
+  for (const ep of episodes) {
+    const epId = 'ep:' + ep.id
+    for (const entity of new Set([...(ep.entities ?? []), ...(ep.cueTags ?? [])])) {
+      if (graphNodes.some(n => n.id === entity)) {
+        allEdges.push({ from: epId, to: entity, relation: '线索', weight: 0.3, dashed: true })
+      }
+    }
+    // 没有连到任何语义节点的 episode，连到"用户"枢纽（如果存在）
+    if (!allEdges.some(e => e.from === epId) && graphNodes.some(n => n.id === '用户')) {
+      allEdges.push({ from: epId, to: '用户', relation: '情景', weight: 0.3, dashed: true })
+    }
+  }
+
+  layout(graphNodes, allEdges, w, h)
   const byId = new Map(graphNodes.map(n => [n.id, n]))
 
   const root = el('g')
-  for (const e of graphData.edges) {
+
+  // 按节点对分组，平行边用不同曲率的弧线分开，避免重叠
+  const pairKey = (f, t) => [f, t].sort().join('\u0000')
+  const groups = new Map()
+  for (const e of allEdges) groups.set(pairKey(e.from, e.to), [...(groups.get(pairKey(e.from, e.to)) ?? []), e])
+
+  for (const e of allEdges) {
     const a = byId.get(e.from), b = byId.get(e.to)
     if (!a || !b) continue
-    root.appendChild(el('line', {
-      class: 'edge', x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+    const siblings = groups.get(pairKey(e.from, e.to))
+    const idx = siblings.indexOf(e)
+    const mid = (siblings.length - 1) / 2
+    const curve = (idx - mid) * 0.18   // 曲率：平行边扇开
+
+    const path = el('path', {
+      class: 'edge',
+      fill: 'none',
       'stroke-width': 1 + e.weight * 2,
-    }))
-    const label = el('text', {
-      class: 'edge-label', x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+      ...(e.dashed ? { 'stroke-dasharray': '4 3', stroke: '#b8a0d0' } : {}),
     })
-    label.textContent = e.relation
-    root.appendChild(label)
+    root.appendChild(path)
+
+    // 标签：白色圆角底 + 文字，放在弧线中点外侧（关联边不显示标签，避免杂乱）
+    if (!e.dashed) {
+      const labelGroup = el('g', { class: 'edge-label-group' })
+      const rect = el('rect', { class: 'edge-label-bg', rx: 3, ry: 3 })
+      const label = el('text', { class: 'edge-label' })
+      label.textContent = e.relation
+      labelGroup.appendChild(rect)
+      labelGroup.appendChild(label)
+      root.appendChild(labelGroup)
+      path._edge = labelGroup._edge = { a, b, curve, labelGroup, rect, label, relation: e.relation }
+      updateEdge(path)
+    } else {
+      path._edge = { a, b, curve }
+      updateEdge(path)
+    }
   }
   for (const n of graphNodes) {
-    const g = el('g', { class: 'node', transform: `translate(${n.x},${n.y})` })
-    g.appendChild(el('circle', { r: n.r, fill: nodeColor(n.id) }))
+    const isEp = n.kind === 'episode'
+    const g = el('g', { class: 'node' + (isEp ? ' episode' : ''), transform: `translate(${n.x},${n.y})` })
+    if (isEp) {
+      const side = n.r * 1.6
+      g.appendChild(el('rect', { x: -side / 2, y: -side / 2, width: side, height: side, rx: 4, fill: '#e8913a' }))
+    } else {
+      g.appendChild(el('circle', { r: n.r, fill: nodeColor(n.id) }))
+    }
     const t = el('text', { y: n.r + 14 })
-    t.textContent = n.id.length > 12 ? n.id.slice(0, 11) + '…' : n.id
+    const display = isEp ? n.label : n.id
+    t.textContent = display.length > 14 ? display.slice(0, 13) + '…' : display
     g.appendChild(t)
     const title = document.createElementNS(SVGNS, 'title')
-    title.textContent = `${n.id} · ${n.degree} 条连线`
+    title.textContent = isEp ? n.episode.summary : `${n.id} · ${n.degree} 条连线`
     g.appendChild(title)
+    // 点击显示详情
+    g.addEventListener('click', ev => {
+      ev.stopPropagation()
+      showNodeDetail(n)
+    })
     // 拖拽节点
-    let dragging = false
-    g.addEventListener('mousedown', ev => { dragging = true; ev.stopPropagation() })
+    let dragging = false, moved = false
+    g.addEventListener('mousedown', ev => { dragging = true; moved = false; ev.stopPropagation() })
     window.addEventListener('mousemove', ev => {
       if (!dragging) return
+      moved = true
       const pt = graphSvg.createSVGPoint()
       pt.x = ev.clientX; pt.y = ev.clientY
       const loc = pt.matrixTransform(graphSvg.getScreenCTM().inverse())
       n.x = (loc.x - graphTrans.x) / graphTrans.k
       n.y = (loc.y - graphTrans.y) / graphTrans.k
-      renderGraphPositions(root, byId)
+      renderGraphPositions(root)
     })
     window.addEventListener('mouseup', () => { dragging = false })
     root.appendChild(g)
@@ -414,18 +506,88 @@ function renderGraph() {
   }
 }
 
-function renderGraphPositions(root, byId) {
-  const lines = root.querySelectorAll('line')
-  let i = 0
-  for (const e of graphData.edges) {
-    const a = byId.get(e.from), b = byId.get(e.to)
-    if (!a || !b) continue
-    if (lines[i]) {
-      lines[i].setAttribute('x1', a.x); lines[i].setAttribute('y1', a.y)
-      lines[i].setAttribute('x2', b.x); lines[i].setAttribute('y2', b.y)
-      i++
-    }
+/** 点击节点显示详情 */
+function showNodeDetail(n) {
+  const panel = $('graph-detail')
+  const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))
+  if (n.kind === 'episode') {
+    const ep = n.episode
+    const time = new Date(ep.createdAt).toLocaleString('zh-CN')
+    const tags = [...(ep.cueTags ?? []), ...(ep.entities ?? [])].map(t => `<span class="detail-tag">${esc(t)}</span>`).join('')
+    panel.innerHTML = `
+      <div class="detail-kind">情景记忆 · v${ep.version}</div>
+      <div class="detail-summary">${esc(ep.summary)}</div>
+      <div class="detail-row"><b>时间：</b>${time}</div>
+      <div class="detail-row"><b>权重：</b>${ep.weight} <b style="margin-left:8px">回放：</b>${ep.replayCount} 次</div>
+      <div class="detail-row"><b>状态：</b>${ep.status}</div>
+      <div class="detail-row"><b>线索 / 实体：</b><div class="detail-tags">${tags}</div></div>
+      <div class="detail-row"><b>ID：</b><code style="font-size:10px">${esc(ep.id)}</code></div>
+    `
+  } else {
+    // 语义节点：找相关的边列出来
+    const related = (graphData?.edges ?? []).filter(e => e.from === n.id || e.to === n.id)
+    const rows = related.map(e => {
+      const other = e.from === n.id ? e.to : e.from
+      const dir = e.from === n.id ? '→' : '←'
+      return `<div class="detail-row">${dir} <b>${esc(e.relation)}</b> ${esc(other)} (权重 ${e.weight})</div>`
+    }).join('') || '<div class="detail-row" style="color:#aaa">无关联边</div>'
+    panel.innerHTML = `
+      <div class="detail-kind">语义概念</div>
+      <div class="detail-title">${esc(n.id)}</div>
+      <div class="detail-row"><b>连线数：</b>${n.degree}</div>
+      ${rows}
+    `
   }
+}
+
+/** 计算一条边的二次贝塞尔路径 + 标签位置（含白底） */
+function updateEdge(path) {
+  const { a, b, curve, labelGroup, rect, label, relation } = path._edge
+  if (!labelGroup) {
+    // 虚线关联边：只画路径，无标签
+    const dx0 = b.x - a.x, dy0 = b.y - a.y
+    const len0 = Math.hypot(dx0, dy0) || 1
+    const bow0 = curve * len0
+    const cx0 = (a.x + b.x) / 2 - dy0 / len0 * bow0
+    const cy0 = (a.y + b.y) / 2 + dx0 / len0 * bow0
+    path.setAttribute('d', `M ${a.x} ${a.y} Q ${cx0} ${cy0} ${b.x} ${b.y}`)
+    return
+  }
+  const dx = b.x - a.x, dy = b.y - a.y
+  const len = Math.hypot(dx, dy) || 1
+  // 法线方向（垂直于连线）
+  const nx = -dy / len, ny = dx / len
+  // 控制点：中点沿法线偏移，偏移量与曲率、边长相关
+  const bow = curve * len
+  const cx = (a.x + b.x) / 2 + nx * bow
+  const cy = (a.y + b.y) / 2 + ny * bow
+
+  path.setAttribute('d', `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`)
+
+  // 二次贝塞尔 t=0.5 的点
+  const mx = 0.25 * a.x + 0.5 * cx + 0.25 * b.x
+  const my = 0.25 * a.y + 0.5 * cy + 0.25 * b.y
+  // 标签再沿法线外推一点，避免压在线上
+  const lx = mx + nx * (curve >= 0 ? 12 : -12)
+  const ly = my + ny * (curve >= 0 ? 12 : -12)
+
+  // 过长的 relation 截断，避免标签互相压住
+  let text = relation ?? ''
+  if (text.length > 14) text = text.slice(0, 13) + '…'
+  label.textContent = text
+
+  label.setAttribute('x', lx)
+  label.setAttribute('y', ly + 3)
+  const textW = text.length * 5.5 + 8
+  rect.setAttribute('x', lx - textW / 2)
+  rect.setAttribute('y', ly - 9)
+  rect.setAttribute('width', textW)
+  rect.setAttribute('height', 15)
+  labelGroup.setAttribute('display', '')
+}
+
+function renderGraphPositions(root) {
+  for (const path of root.querySelectorAll('path.edge')) updateEdge(path)
   const nodes = root.querySelectorAll('g.node')
   nodes.forEach((g, idx) => {
     const n = graphNodes[idx]
@@ -453,7 +615,9 @@ async function openGraph() {
     })
     const r = await fetch('/api/graph?session=' + encodeURIComponent(sessionId))
     graphData = await r.json()
-    graphStats.textContent = `「${sessionId}」· ${graphData.nodes.length} 节点 · ${graphData.edges.length} 连线`
+    const epCount = graphData.episodes?.length ?? 0
+    graphStats.textContent = `「${sessionId}」· ${graphData.nodes.length} 概念 · ${epCount} 情景记忆 · ${graphData.edges.length} 连线`
+    $('graph-detail').innerHTML = '<div id="graph-detail-empty">点击任意节点查看详情</div>'
     graphTrans = { x: 0, y: 0, k: 1 }
     renderGraph()
   } catch (e) {

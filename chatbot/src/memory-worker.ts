@@ -124,7 +124,7 @@ export class MemoryWorker {
             waitedMs: Date.now() - job.queuedAt,
           })
           log.info('worker', '编码完成', {
-            summary: ep?.sceneSummary.slice(0, 40) ?? '(过滤)',
+            summary: ep?.sceneSummary ?? '(过滤)',
             waitedMs: Date.now() - job.queuedAt,
           })
         } catch (err) {

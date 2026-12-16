@@ -48,13 +48,23 @@ async function main(): Promise<void> {
   // 加防抖：一次保存可能触发多个事件，合并成一次推送
   const sseClients = new Set<ServerResponse>()
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
-  const watcher: FSWatcher = watch(PUBLIC_DIR, () => {
+  let pendingEvents: Array<{ event: string; filename: string | null }> = []
+  const watcher: FSWatcher = watch(PUBLIC_DIR, (event, filename) => {
+    pendingEvents.push({ event, filename: filename ? String(filename) : null })
     if (reloadTimer) clearTimeout(reloadTimer)
     reloadTimer = setTimeout(() => {
+      const events = pendingEvents
+      pendingEvents = []
       try {
-        html = readFileSync(HTML_PATH)
+        const next = readFileSync(HTML_PATH)
+        // 内容没变就不推送（过滤无关文件/误报事件）
+        if (next.equals(html)) {
+          log.info('web', 'public 目录事件（内容未变，忽略）', { events })
+          return
+        }
+        html = next
         for (const client of sseClients) client.write(`data: reload\n\n`)
-        log.info('web', '页面热更新已推送')
+        log.info('web', '页面热更新已推送', { events })
       } catch (err) {
         log.warn('web', '页面重载失败', { error: String(err) })
       }

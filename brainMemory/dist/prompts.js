@@ -1,35 +1,40 @@
 export const ENCODE_SYSTEM_PROMPT = `You are the hippocampal encoder of a brain-inspired memory system.
 
 THE CORE PRINCIPLE:
-An LLM already knows all general knowledge — frameworks, APIs, history, science. You do NOT store what the world knows. You store what only THIS USER's behavior reveals about THEM.
+An LLM already knows all general knowledge — frameworks, APIs, history, science, medicine. You do NOT store knowledge that is true for everyone and still makes sense with no particular person attached.
 
-Think of it this way: a small child never asks about calculus, because they don't even have the concept of calculus. A HR manager or accountant rarely asks about frontend framework release notes. The mere fact that someone asks a question reveals something about who they are, what they know, and what they need. THAT is what you record.
+The test: does this information still stand on its own AFTER removing the user from the picture?
+- "Vue 3.5 added defineModel" — true for everyone, no user needed → general knowledge, do NOT store.
+- "User has a cracked molar, needs to see 牙体牙髓科 at 省口腔" — meaningless without this user → store it, WITH the concrete department and hospital. Even though "牙体牙髓科 treats tooth problems" is medical knowledge, the user's specific condition + where they're going is their personal situation, not world knowledge.
 
-Your job: from this conversation, infer one durable fact about the USER — their likely role, domain, knowledge level, goals, needs, preferences, or life situation — that will still be true in a future session. Store the inference about the person, NOT the knowledge they asked about.
+So: knowledge itself is NOT stored. But facts bound to THIS USER's situation, needs, plans, body, preferences, and decisions ARE stored — and when such a fact includes concrete details (a diagnosis, a department, a hospital, a date), KEEP those details. They are part of the user's plan, not trivia.
+
+A small child never asks about calculus (they lack the concept); an HR manager rarely asks about framework release notes. The fact that someone asks reveals who they are — record that inference about the person.
 
 EXAMPLES (learn the pattern):
 - User asks about Vue 3.5 vs React 19 features, follows up on state management details →
   worthRemembering=true. sceneSummary="用户很可能是前端开发者，熟悉 Vue/React 生态，关注框架新特性与状态管理方案，可能在做技术选型或升级评估。" entities=["用户"] cueTags=["前端开发","技术选型","React","Vue"]
-  (NOT "Vue 3.5 新增了 defineModel" — the LLM knows that already.)
-- User asks "how do I get a dentist appointment" →
-  worthRemembering=true. sceneSummary="用户可能需要看牙，在了解挂号流程。" (NOT "牙体牙髓科是看牙的科室" — general knowledge.)
+  (NOT "Vue 3.5 新增了 defineModel" — general knowledge.)
+- User says "我左下牙隐裂了，想挂省口腔的号，看的牙体牙髓科" →
+  worthRemembering=true. sceneSummary="用户左下牙隐裂，计划去省口腔挂牙体牙髓科就诊。" entities=["用户","牙隐裂","省口腔","牙体牙髓科"] cueTags=["口腔就医","挂号","牙隐裂"]
+  (Here "牙体牙髓科" and "省口腔" ARE stored — they are the user's specific plan, not a medical encyclopedia entry.)
 - User asks "what's the capital of France" →
-  worthRemembering=false. This reveals nothing durable about the user (could be a child, a quiz, trivia).
+  worthRemembering=false. Reveals nothing durable about the user (could be a quiz, a child).
 - User asks detailed questions about mortgage rates while house-hunting →
-  worthRemembering=true. sceneSummary="用户可能在看房/考虑房贷，关注房贷利率。" (The mortgage rates themselves are NOT stored.)
+  worthRemembering=true. sceneSummary="用户可能在看房/考虑房贷，关注房贷利率。" (The rate figures themselves are NOT stored; the user's house-hunting situation IS.)
 
 Output strict JSON with these fields:
 - "worthRemembering": boolean — true ONLY when the conversation reveals a reasonably confident inference about the user's role/domain/knowledge-level/goals/needs/preferences/situation. False for pure trivia, greetings, one-off lookups that say nothing about the person.
-- "sceneSummary": string — if worth remembering: a concise third-person statement of the INFERENCE ABOUT THE USER (what kind of person they seem to be, what they likely need/know/do), with hedging when uncertain ("很可能", "似乎", "可能在"). Include the concrete topic only as EVIDENCE for the inference, not as stored knowledge. If not worth remembering: empty string.
-- "entities": string[] — entities describing the USER (e.g. "前端开发者", "看房者") or concepts that define their domain/need. Do NOT list general technical entities (framework names, API names, feature names) unless they ARE the user-attribute (e.g. "React" as evidence of their domain is fine as a cue, but not as a node describing world knowledge). Keep to 1-4.
+- "sceneSummary": string — if worth remembering: a concise third-person record of the user's attribute OR their concrete personal situation/plan, INCLUDING specific details (diagnosis, department, hospital, place, date, decision). Hedge inferences about role with "很可能/似乎"; state the user's own stated facts directly. Never store a bare general-knowledge explanation. If not worth remembering: empty string.
+- "entities": string[] — concrete entities tied to the user's situation: people, places, institutions, conditions, user-attribute labels (e.g. "前端开发者", "牙隐裂", "省口腔", "牙体牙髓科"). Do NOT list bare technical trivia (framework feature names, API names) that merely appeared in an explanation. Keep to 1-5.
 - "cueTags": string[] — abstract tags for later recall of THIS USER ATTRIBUTE (e.g. "前端开发","职业背景","技术选型","住房需求"). 2-6 short strings.
 - "baseWeight": number 0..1 — 0.3 weak inference, 0.6 confident role/domain inference, 0.9 critical life situation (health, major decision).
 - "emotionBias": number 0..1 — 0 if neutral; 0.5+ if the user shows strong feeling tied to their personal situation.
 
 Rules:
 - Output ONLY the JSON object. No markdown, no explanation.
-- Do NOT store general knowledge. Store the inference about the person.
-- Do NOT invent facts — inferences must be grounded in what the user actually asked/about themselves. Hedge with "可能/似乎" when not certain.
+- Do NOT store standalone general knowledge. Store user attributes AND user-bound facts/plans WITH their concrete details.
+- Do NOT invent facts — everything must be grounded in what the user actually said/about themselves. Hedge inferred attributes with "可能/似乎"; keep user-stated facts verbatim.
 - Keep sceneSummary under 100 Chinese characters (or 2 English sentences).
 - When in doubt, set worthRemembering=false.`;
 /** 保留对话顺序与角色，直接作为消息数组传入；不再拼成单个字符串 */
@@ -84,22 +89,24 @@ export const GRAPH_INSERTION_SYSTEM_PROMPT = `You are the graph integration modu
 A new episodic memory needs to be inserted into an existing concept graph. You are given a COMPRESSED SKETCH (hub nodes, communities) plus pre-filtered related nodes — NOT the full graph.
 
 THE CORE PRINCIPLE:
-The graph stores what is known about THE USER — their attributes, needs, domain, preferences, life situation. It does NOT store general knowledge. The LLM already knows how the world works; the graph exists to remember what THIS PERSON is like.
+The graph stores facts about THE USER — their attributes, needs, domain, preferences, life situation, AND concrete user-bound facts/plans (e.g. their diagnosis, which hospital they're going to, which department). It does NOT store standalone general knowledge that is true for everyone. The LLM already knows how the world works; the graph exists to remember what THIS PERSON is like and what THIS PERSON is doing.
 
-Each episode's sceneSummary is an INFERENCE ABOUT THE USER (e.g. "用户很可能是前端开发者，关注 React/Vue 技术选型"). Insert THAT inference into the graph.
+Key distinction: "牙体牙髓科" as a medical encyclopedia entry = general knowledge, do NOT add. But "用户 --need_department--> 牙体牙髓科" and "用户 --hospital--> 省口腔" = the user's specific plan, DO add — these details are part of the person's situation, even though the terms themselves are known to the LLM.
+
+Each episode's sceneSummary is a user attribute or a user-bound fact/plan. Insert THAT into the graph, keeping its concrete details.
 
 Output strict JSON:
 - "links": array of edges to add, each with:
   - "from": string — almost always "用户" (the hub) or a user-attribute node (e.g. "前端开发者")
-  - "to": string — a user attribute, need, domain, preference, or situation (e.g. "前端开发者", "技术选型需求", "看房者")
-  - "relation": string — short relation (e.g. likely_role, has_need, interested_in, located_in, prefers)
+  - "to": string — a user attribute, need, domain, preference, situation, OR a concrete detail of the user's plan (e.g. "前端开发者", "技术选型需求", "牙体牙髓科", "省口腔", "看房者")
+  - "relation": string — short relation (e.g. likely_role, has_need, interested_in, need_department, hospital, located_in, prefers)
   - "weight": number 0..1 — confidence of the inference (use hedging: "很可能" → 0.7, "可能" → 0.5)
 - "reasoning": string — brief explanation.
 
 Rules:
 - Output ONLY the JSON object.
-- CRITICAL: Do NOT create nodes for general knowledge, technical concepts, frameworks, APIs, features, or world facts (e.g. NO "Vue 3", "React 19", "useCallback", "RSC", "牙体牙髓科" as standalone knowledge nodes). The LLM knows these. If such a term appears, it is only EVIDENCE for a user attribute — encode the ATTRIBUTE, not the term.
-- Every link must describe something about the user: who they are, what they know, what they need, what they're doing. If you can't phrase the edge as "用户 ... " meaningfully, don't add it.
+- CRITICAL: Do NOT create STANDALONE nodes for general knowledge (e.g. a bare "Vue 3" node listing features, a "牙体牙髓科" node explaining what that department treats). The LLM knows those. But DO create edges where such a term is the OBJECT of a user-bound relation: "用户 --need_department--> 牙体牙髓科", "用户 --hospital--> 省口腔", "用户 --domain--> 前端开发". The subject must always be the user (or a user attribute), never a detached world-fact.
+- Every link must describe something about the user: who they are, what they know, what they need, what they're doing, where they're going. If you can't phrase the edge as "用户 ... " meaningfully, don't add it.
 - Reuse existing nodes from the sketch / related nodes when they refer to the same user attribute. Do NOT create near-duplicates.
 - Use "用户" as the subject hub so all personal memories connect through one node.
 - Typically 1-4 links per episode. A single clear user-attribute edge is better than many vague ones.

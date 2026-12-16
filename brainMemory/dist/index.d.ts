@@ -49,13 +49,24 @@ export declare class BrainMemory {
         content: string;
         createdAt: number;
     }[]>;
-    /** 概念图快照：节点（含度数）+ 边，供可视化展示。传 sessionId 只看该会话的图 */
+    /** 记忆全景快照：语义节点+边 + 情景记忆条目，供可视化展示 */
     graph(sessionId?: string): {
         nodes: Array<{
             id: string;
             degree: number;
         }>;
         edges: Edge[];
+        episodes: Array<{
+            id: string;
+            summary: string;
+            entities: string[];
+            cueTags: string[];
+            weight: number;
+            replayCount: number;
+            status: string;
+            createdAt: number;
+            version: number;
+        }>;
     };
     /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
     getEpisode(episodeId: string): Episode | undefined;

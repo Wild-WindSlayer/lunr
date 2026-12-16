@@ -473,8 +473,15 @@ export class BrainMemory {
     return this.db.auditFor(episodeId)
   }
 
-  /** 概念图快照：节点（含度数）+ 边，供可视化展示。传 sessionId 只看该会话的图 */
-  graph(sessionId?: string): { nodes: Array<{ id: string; degree: number }>; edges: Edge[] } {
+  /** 记忆全景快照：语义节点+边 + 情景记忆条目，供可视化展示 */
+  graph(sessionId?: string): {
+    nodes: Array<{ id: string; degree: number }>
+    edges: Edge[]
+    episodes: Array<{
+      id: string; summary: string; entities: string[]; cueTags: string[]
+      weight: number; replayCount: number; status: string; createdAt: number; version: number
+    }>
+  } {
     const edges = this.db.allEdges(sessionId)
     const degree = new Map<string, number>()
     for (const e of edges) {
@@ -484,7 +491,26 @@ export class BrainMemory {
     const nodes = [...degree.entries()]
       .map(([id, d]) => ({ id, degree: d }))
       .sort((a, b) => b.degree - a.degree)
-    return { nodes, edges }
+
+    // 情景记忆：按会话过滤，排除冷归档和被新版本取代的旧版本
+    const allEps = this.db.allEpisodes()
+    const superseded = new Set(allEps.map(e => e.supersedes).filter((s): s is string => !!s))
+    const episodes = allEps
+      .filter(e => !sessionId || e.sessionId === sessionId)
+      .filter(e => e.status !== 'cold' && !superseded.has(e.id))
+      .map(e => ({
+        id: e.id,
+        summary: e.sceneSummary,
+        entities: e.entities,
+        cueTags: e.cueTags,
+        weight: round(this.currentWeight(e)),
+        replayCount: e.replayCount,
+        status: e.status,
+        createdAt: e.createdAt,
+        version: e.version,
+      }))
+
+    return { nodes, edges, episodes }
   }
 
   /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
