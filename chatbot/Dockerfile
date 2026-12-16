@@ -27,10 +27,10 @@ WORKDIR /app/chatbot
 RUN mkdir -p data
 
 ENV NODE_ENV=production
-EXPOSE 3080
+EXPOSE 3090
 
 # 健康检查：容器编排可用 /api/health
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD node -e "fetch('http://127.0.0.1:'+(process.env.WEB_PORT||3080)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.WEB_PORT||3090)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "dist/web.js"]

@@ -3,7 +3,11 @@
 type Level = 'INFO' | 'WARN' | 'ERROR'
 
 function emit(level: Level, scope: string, message: string, data?: unknown): void {
-  const ts = new Date().toISOString()
+  const d = new Date()
+  const pad = (n: number, w = 2): string => String(n).padStart(w, '0')
+  // 本地时间：2026-12-16 10:22:28.960（不用 toISOString 的 UTC）
+  const ts = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`
   const tail = data === undefined ? '' : ` ${JSON.stringify(data)}`
   const line = `[${ts}] [${level}] [${scope}] ${message}${tail}`
   if (level === 'ERROR') console.error(line)

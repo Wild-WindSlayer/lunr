@@ -1,7 +1,7 @@
 /** Web 入口：Node 内置 HTTP 服务 + 单页聊天界面。零框架，生产可用。 */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, watch, type FSWatcher } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { ChatEngine } from './chat-engine.js'
@@ -9,7 +9,8 @@ import { config } from './config.js'
 import { log } from './logger.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const HTML_PATH = join(__dirname, '..', 'public', 'index.html')
+const PUBLIC_DIR = join(__dirname, '..', 'public')
+const HTML_PATH = join(PUBLIC_DIR, 'index.html')
 const STARTED_AT = Date.now()
 
 function json(res: ServerResponse, status: number, data: unknown): void {
@@ -41,15 +42,35 @@ async function main(): Promise<void> {
     log.error('web', 'public/index.html 不存在', { path: HTML_PATH })
     process.exit(1)
   }
-  const html = readFileSync(HTML_PATH)
+  let html = readFileSync(HTML_PATH)
+
+  // 热更新：监听整个 public 目录（编辑器原子写会替换 inode，监听单文件会失效）
+  // 加防抖：一次保存可能触发多个事件，合并成一次推送
+  const sseClients = new Set<ServerResponse>()
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined
+  const watcher: FSWatcher = watch(PUBLIC_DIR, () => {
+    if (reloadTimer) clearTimeout(reloadTimer)
+    reloadTimer = setTimeout(() => {
+      try {
+        html = readFileSync(HTML_PATH)
+        for (const client of sseClients) client.write(`data: reload\n\n`)
+        log.info('web', '页面热更新已推送')
+      } catch (err) {
+        log.warn('web', '页面重载失败', { error: String(err) })
+      }
+    }, 100)
+  })
 
   const engine = new ChatEngine()
   const activeRequests = new Set<ServerResponse>()
   let shuttingDown = false
 
   const server = createServer(async (req, res) => {
-    activeRequests.add(res)
-    res.on('close', () => activeRequests.delete(res))
+    const isSse = (req.url ?? '').startsWith('/api/hot-reload')
+    if (!isSse) {
+      activeRequests.add(res)
+      res.on('close', () => activeRequests.delete(res))
+    }
 
     try {
       await handle(req, res)
@@ -71,6 +92,20 @@ async function main(): Promise<void> {
 
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
 
+    // 热更新推送流（SSE）：浏览器连上后，页面文件变化会收到 reload 消息
+    if (url.pathname === '/api/hot-reload' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+      })
+      // 带启动时间戳：浏览器据此判断是否服务重启过（进程热重载后自动刷新页面）
+      res.write(`data: ready:${STARTED_AT}\n\n`)
+      sseClients.add(res)
+      req.on('close', () => sseClients.delete(res))
+      return
+    }
+
     // 静态页面
     if (url.pathname === '/' || url.pathname === '/index.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
@@ -89,6 +124,12 @@ async function main(): Promise<void> {
         lastConsolidationDate: engine.worker?.lastConsolidationDate ?? '(disabled)',
         activeRequests: activeRequests.size,
       })
+      return
+    }
+
+    // 列出所有会话（前端下拉框）
+    if (url.pathname === '/api/sessions' && req.method === 'GET') {
+      json(res, 200, { sessions: engine.listSessions() })
       return
     }
 
@@ -174,6 +215,12 @@ async function main(): Promise<void> {
       process.exit(1)
     }, config.shutdownTimeoutMs)
     forceExit.unref()
+
+    // 先停文件监听和 SSE 长连接，否则会挂住 server.close
+    watcher.close()
+    if (reloadTimer) clearTimeout(reloadTimer)
+    for (const client of sseClients) client.end()
+    sseClients.clear()
 
     await new Promise<void>(resolve => {
       server.close(() => resolve())

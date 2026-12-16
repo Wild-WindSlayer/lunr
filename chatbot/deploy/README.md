@@ -75,7 +75,7 @@ docker build -f chatbot/Dockerfile -t lunr-chatbot .
 
 ```bash
 docker run -d --name lunr-chatbot \
-  -p 3080:3080 \
+  -p 3090:3090 \
   -e DEEPSEEK_API_KEY=sk-xxx \
   -e DEEPSEEK_BASE_URL=https://api.deepseek.com \
   -e DEEPSEEK_MODEL=deepseek-chat \

@@ -6,6 +6,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "web": "tsx src/web.ts",
+    "dev": "tsx watch src/web.ts",
     "build": "tsc -p tsconfig.json",
     "serve": "node dist/web.js",
     "start:prod": "npm run build && npm run serve"

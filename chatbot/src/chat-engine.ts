@@ -107,6 +107,11 @@ export class ChatEngine {
     if (this.worker) await this.worker.runConsolidation()
   }
 
+  /** 列出所有会话（Web 下拉框用） */
+  listSessions(): Array<{ id: string; lastTime: number; messageCount: number }> {
+    return this.log.listSessions()
+  }
+
   /** 读取会话历史（Web 页面刷新时恢复） */
   getHistory(sessionId: string): Array<{ role: 'user' | 'assistant'; text: string }> {
     return this.log.recentTurns(sessionId, 100)

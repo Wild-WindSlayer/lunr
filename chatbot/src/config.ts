@@ -23,7 +23,7 @@ export const config = {
   memoryEnabled: env('MEMORY_ENABLED', 'true') === 'true',
   consolidationHour: intEnv('CONSOLIDATION_HOUR', 3),
   sessionLogPath: env('SESSION_LOG_PATH', './data/sessions.jsonl'),
-  webPort: intEnv('WEB_PORT', 3080),
+  webPort: intEnv('WEB_PORT', 3090),
   workerStatePath: env('WORKER_STATE_PATH', './data/worker-state.json'),
   shutdownTimeoutMs: intEnv('SHUTDOWN_TIMEOUT_MS', 30000),
   maxBodyBytes: intEnv('MAX_BODY_BYTES', 1048576),

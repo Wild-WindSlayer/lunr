@@ -71,6 +71,32 @@ export class SessionLog {
       .filter((e): e is SessionEvent => e !== undefined && e.sessionId === sessionId)
   }
 
+  /** 列出所有会话：id + 最后活动时间 + 消息数（按最后活动倒序） */
+  listSessions(): Array<{ id: string; lastTime: number; messageCount: number }> {
+    if (!existsSync(this.path)) return []
+    const map = new Map<string, { lastTime: number; messageCount: number }>()
+    for (const event of this.readAll()) {
+      if (event.type !== 'user/message' && event.type !== 'assistant/message') continue
+      const cur = map.get(event.sessionId) ?? { lastTime: 0, messageCount: 0 }
+      cur.lastTime = Math.max(cur.lastTime, event.time)
+      cur.messageCount += 1
+      map.set(event.sessionId, cur)
+    }
+    return [...map.entries()]
+      .map(([id, v]) => ({ id, ...v }))
+      .sort((a, b) => b.lastTime - a.lastTime)
+  }
+
+  /** 读全部事件（单次扫盘，供 listSessions 等聚合用） */
+  private readAll(): SessionEvent[] {
+    if (!existsSync(this.path)) return []
+    return readFileSync(this.path, 'utf-8')
+      .split('\n').filter(Boolean)
+      .flatMap(line => {
+        try { return [JSON.parse(line) as SessionEvent] } catch { return [] }
+      })
+  }
+
   /** 读取某会话最后 N 轮 user/assistant 消息（上下文兜底用） */
   recentTurns(sessionId: string, n: number): Array<{ role: 'user' | 'assistant'; text: string }> {
     const events = this.read(sessionId)

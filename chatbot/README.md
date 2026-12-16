@@ -94,7 +94,7 @@ pnpm install
 npm run web
 ```
 
-打开 `http://localhost:3080`。界面功能：
+打开 `http://localhost:3090`。界面功能：
 - 顶部输入框切换会话 ID（不同会话记忆隔离）
 - "清空显示" 只清屏幕，不删数据
 - "巩固记忆" 手动触发 consolidate + decay
