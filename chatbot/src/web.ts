@@ -113,6 +113,20 @@ async function main(): Promise<void> {
       return
     }
 
+    // 静态资源（vendor/marked.js 等）：只允许 public/ 下的白名单后缀
+    if (url.pathname.startsWith('/vendor/')) {
+      const safe = url.pathname.replace(/[^a-zA-Z0-9/._-]/g, '')
+      const file = join(PUBLIC_DIR, safe)
+      if (existsSync(file) && file.startsWith(PUBLIC_DIR)) {
+        const ext = file.split('.').pop()
+        const mime = ext === 'js' ? 'application/javascript; charset=utf-8'
+          : ext === 'css' ? 'text/css; charset=utf-8' : 'application/octet-stream'
+        res.writeHead(200, { 'Content-Type': mime })
+        res.end(readFileSync(file))
+        return
+      }
+    }
+
     // 健康检查（Docker / systemd / 负载均衡用）
     if (url.pathname === '/api/health' && req.method === 'GET') {
       json(res, 200, {
@@ -124,6 +138,13 @@ async function main(): Promise<void> {
         lastConsolidationDate: engine.worker?.lastConsolidationDate ?? '(disabled)',
         activeRequests: activeRequests.size,
       })
+      return
+    }
+
+    // 概念图快照（前端可视化，按会话隔离）
+    if (url.pathname === '/api/graph' && req.method === 'GET') {
+      const sessionId = url.searchParams.get('session') ?? 'default'
+      json(res, 200, engine.graph(sessionId))
       return
     }
 
@@ -167,10 +188,15 @@ async function main(): Promise<void> {
       return
     }
 
-    // 手动巩固
+    // 手动巩固（可指定会话，前端图谱按钮用）
     if (url.pathname === '/api/consolidate' && req.method === 'POST') {
-      log.info('http', '手动巩固')
-      await engine.consolidate()
+      let sessionId: string | undefined
+      try {
+        const body = await readBody(req)
+        if (body) sessionId = (JSON.parse(body) as { sessionId?: string }).sessionId
+      } catch { /* 无 body 或非法 JSON → 全局巩固 */ }
+      log.info('http', '手动巩固', sessionId ? { session: sessionId } : undefined)
+      await engine.consolidate(sessionId)
       json(res, 200, { ok: true })
       return
     }

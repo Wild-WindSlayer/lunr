@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>lunr-chatbot — 日常闲聊 + 类脑记忆</title>
+<script src="/vendor/marked.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -40,6 +41,54 @@
   button:hover { background: #4a6fa5; }
   button:disabled { background: #bbb; cursor: not-allowed; }
   .typing { color: #888; font-style: italic; }
+
+  /* Markdown 渲染样式 */
+  .md h1, .md h2, .md h3 { margin: 8px 0 4px; line-height: 1.4; }
+  .md h1 { font-size: 1.35em; } .md h2 { font-size: 1.2em; } .md h3 { font-size: 1.1em; }
+  .md p { margin: 6px 0; }
+  .md p:first-child { margin-top: 0; } .md p:last-child { margin-bottom: 0; }
+  .md ul, .md ol { margin: 6px 0; padding-left: 20px; }
+  .md li { margin: 2px 0; }
+  .md code {
+    background: #e8eaf0; color: #c7254e; padding: 1px 5px; border-radius: 4px;
+    font-family: "SF Mono", Consolas, "Courier New", monospace; font-size: .9em;
+  }
+  .md pre {
+    background: #f4f5f8; border: 1px solid #e2e2e6; border-radius: 8px;
+    padding: 10px 12px; margin: 8px 0; overflow-x: auto;
+  }
+  .md pre code { background: none; color: #1a1a1e; padding: 0; font-size: .88em; }
+  .md blockquote {
+    border-left: 3px solid #c8ccd4; color: #666; padding-left: 10px; margin: 8px 0;
+  }
+  .md a { color: #3a5a8c; }
+  .md table { border-collapse: collapse; margin: 8px 0; font-size: .92em; }
+  .md th, .md td { border: 1px solid #dcdfe6; padding: 4px 10px; }
+  .md th { background: #f4f5f8; }
+  .md hr { border: none; border-top: 1px solid #e2e2e6; margin: 10px 0; }
+
+  /* 知识图谱面板 */
+  #graph-panel {
+    display: none; position: fixed; inset: 0; background: #fff; z-index: 100;
+    flex-direction: column;
+  }
+  #graph-panel.open { display: flex; }
+  #graph-header {
+    padding: 14px 20px; border-bottom: 1px solid #e2e2e6; display: flex;
+    align-items: center; justify-content: space-between; background: #fafafa;
+  }
+  #graph-header h2 { font-size: 16px; font-weight: 600; }
+  #graph-stats { font-size: 12px; color: #888; font-weight: normal; margin-left: 8px; }
+  #graph-close { padding: 5px 12px; font-size: 12px; }
+  #graph-hint { padding: 8px 20px; font-size: 11px; color: #999; }
+  #graph-svg { flex: 1; width: 100%; overflow: hidden; touch-action: none; cursor: grab; }
+  #graph-svg:active { cursor: grabbing; }
+  #graph-svg .edge { stroke: #c8ccd4; }
+  #graph-svg .edge-label { font-size: 9px; fill: #999; text-anchor: middle; }
+  #graph-svg .node { cursor: pointer; }
+  #graph-svg .node circle { stroke: #fff; stroke-width: 2; }
+  #graph-svg .node text { font-size: 10px; fill: #333; text-anchor: middle; pointer-events: none; }
+  #graph-empty { padding: 40px; text-align: center; color: #999; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -49,9 +98,22 @@
     <button id="new-session-btn" style="padding:5px 12px;font-size:12px">+ 新对话</button>
     <button id="clear-btn" style="padding:5px 12px;font-size:12px">清空显示</button>
     <button id="consolidate-btn" style="padding:5px 12px;font-size:12px">巩固记忆</button>
+    <button id="graph-btn" style="padding:5px 12px;font-size:12px">🕸 知识图谱</button>
     <span id="status">连接中...</span>
   </div>
   <div id="messages"></div>
+
+  <!-- 知识图谱全屏面板 -->
+  <div id="graph-panel">
+    <div id="graph-header">
+      <h2>🕸 知识图谱 <span id="graph-stats"></span></h2>
+      <button id="graph-close">关闭 ✕</button>
+    </div>
+    <div id="graph-hint">拖动节点可调整位置 · 滚轮缩放 · 节点越大连线越多</div>
+    <svg id="graph-svg"></svg>
+    <div id="graph-empty" style="display:none">暂无图谱数据。先聊几句、跑一次"巩固记忆"后，概念网络会在这里显示。</div>
+  </div>
+
   <div id="input-area">
     <textarea id="input" placeholder="说点什么...（Enter 发送，Shift+Enter 换行）"></textarea>
     <button id="send-btn">发送</button>
@@ -99,10 +161,33 @@ async function loadSessions() {
   sessionSelect.value = sessionId
 }
 
+/** 安全转义：把原始 HTML 标签变成文本，防止 LLM 输出注入脚本 */
+function escapeHtml(text) {
+  const el = document.createElement('div')
+  el.textContent = text
+  return el.innerHTML
+}
+
+/** 把 Markdown 渲染成 HTML（bot 消息用），失败时退回纯文本 */
+function renderMarkdown(text) {
+  try {
+    return marked.parse(escapeHtml(text))
+  } catch (e) {
+    return escapeHtml(text)
+  }
+}
+
 function addMsg(role, text, meta) {
+  // 历史日志里助手消息的 role 是 'assistant'，统一成 'bot'（样式 + Markdown 渲染）
+  const normalized = role === 'assistant' ? 'bot' : role
   const div = document.createElement('div')
-  div.className = 'msg ' + (meta ? 'meta' : role)
-  div.textContent = text
+  div.className = 'msg ' + (meta ? 'meta' : normalized)
+  if (!meta && normalized === 'bot') {
+    div.classList.add('md')
+    div.innerHTML = renderMarkdown(text)
+  } else {
+    div.textContent = text
+  }
   messagesEl.appendChild(div)
   messagesEl.scrollTop = messagesEl.scrollHeight
 }
@@ -181,6 +266,207 @@ $('consolidate-btn').onclick = async () => {
     addMsg('meta', '✅ 巩固完成')
   } catch (e) { addMsg('meta', '巩固失败: ' + e) }
 }
+
+// ============ 知识图谱可视化 ============
+const graphPanel = $('graph-panel')
+const graphSvg = $('graph-svg')
+const graphStats = $('graph-stats')
+const graphEmpty = $('graph-empty')
+let graphData = null
+let graphNodes = []
+let graphTrans = { x: 0, y: 0, k: 1 }
+
+const NODE_COLORS = ['#4a90d9', '#50b87b', '#e8913a', '#9b6fd4', '#d95f7a', '#3aa8b5']
+
+function nodeColor(id) {
+  let h = 0
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) | 0
+  return NODE_COLORS[Math.abs(h) % NODE_COLORS.length]
+}
+
+/** 简易力导向布局：边吸引 + 节点斥力 + 向中心收敛 */
+function layout(nodes, edges, width, height) {
+  const cx = width / 2, cy = height / 2
+  const maxDeg = Math.max(1, ...nodes.map(n => n.degree))
+  nodes.forEach((n, i) => {
+    const angle = (i / nodes.length) * Math.PI * 2
+    const r = Math.min(width, height) * 0.3
+    n.x = cx + Math.cos(angle) * r + (Math.random() - 0.5) * 40
+    n.y = cy + Math.sin(angle) * r + (Math.random() - 0.5) * 40
+    n.vx = 0; n.vy = 0
+    n.r = 12 + (n.degree / maxDeg) * 18
+  })
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  for (let iter = 0; iter < 200; iter++) {
+    // 斥力
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i], b = nodes[j]
+        let dx = b.x - a.x, dy = b.y - a.y
+        let d2 = dx * dx + dy * dy || 1
+        const d = Math.sqrt(d2)
+        const force = 4000 / d2
+        dx /= d; dy /= d
+        a.vx -= dx * force; a.vy -= dy * force
+        b.vx += dx * force; b.vy += dy * force
+      }
+    }
+    // 边吸引
+    for (const e of edges) {
+      const a = byId.get(e.from), b = byId.get(e.to)
+      if (!a || !b) continue
+      const dx = b.x - a.x, dy = b.y - a.y
+      const d = Math.sqrt(dx * dx + dy * dy) || 1
+      const target = 120
+      const force = (d - target) * 0.02 * (0.5 + e.weight)
+      a.vx += dx / d * force; a.vy += dy / d * force
+      b.vx -= dx / d * force; b.vy -= dy / d * force
+    }
+    // 向中心 + 阻尼 + 更新
+    for (const n of nodes) {
+      n.vx += (cx - n.x) * 0.002
+      n.vy += (cy - n.y) * 0.002
+      n.vx *= 0.82; n.vy *= 0.82
+      n.x += n.vx; n.y += n.vy
+    }
+  }
+}
+
+const SVGNS = 'http://www.w3.org/2000/svg'
+function el(tag, attrs) {
+  const e = document.createElementNS(SVGNS, tag)
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v)
+  return e
+}
+
+function renderGraph() {
+  graphSvg.innerHTML = ''
+  if (!graphData || graphData.nodes.length === 0) {
+    graphEmpty.style.display = 'block'
+    graphSvg.style.display = 'none'
+    return
+  }
+  graphEmpty.style.display = 'none'
+  graphSvg.style.display = 'block'
+
+  const w = graphSvg.clientWidth || 900
+  const h = graphSvg.clientHeight || 600
+  graphNodes = graphData.nodes.map(n => ({ ...n }))
+  layout(graphNodes, graphData.edges, w, h)
+  const byId = new Map(graphNodes.map(n => [n.id, n]))
+
+  const root = el('g')
+  for (const e of graphData.edges) {
+    const a = byId.get(e.from), b = byId.get(e.to)
+    if (!a || !b) continue
+    root.appendChild(el('line', {
+      class: 'edge', x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+      'stroke-width': 1 + e.weight * 2,
+    }))
+    const label = el('text', {
+      class: 'edge-label', x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+    })
+    label.textContent = e.relation
+    root.appendChild(label)
+  }
+  for (const n of graphNodes) {
+    const g = el('g', { class: 'node', transform: `translate(${n.x},${n.y})` })
+    g.appendChild(el('circle', { r: n.r, fill: nodeColor(n.id) }))
+    const t = el('text', { y: n.r + 14 })
+    t.textContent = n.id.length > 12 ? n.id.slice(0, 11) + '…' : n.id
+    g.appendChild(t)
+    const title = document.createElementNS(SVGNS, 'title')
+    title.textContent = `${n.id} · ${n.degree} 条连线`
+    g.appendChild(title)
+    // 拖拽节点
+    let dragging = false
+    g.addEventListener('mousedown', ev => { dragging = true; ev.stopPropagation() })
+    window.addEventListener('mousemove', ev => {
+      if (!dragging) return
+      const pt = graphSvg.createSVGPoint()
+      pt.x = ev.clientX; pt.y = ev.clientY
+      const loc = pt.matrixTransform(graphSvg.getScreenCTM().inverse())
+      n.x = (loc.x - graphTrans.x) / graphTrans.k
+      n.y = (loc.y - graphTrans.y) / graphTrans.k
+      renderGraphPositions(root, byId)
+    })
+    window.addEventListener('mouseup', () => { dragging = false })
+    root.appendChild(g)
+  }
+  graphSvg.appendChild(root)
+
+  // 画布拖拽平移 + 滚轮缩放
+  let panning = false, panStart = null
+  graphSvg.onmousedown = ev => { panning = true; panStart = { x: ev.clientX, y: ev.clientY } }
+  window.addEventListener('mouseup', () => { panning = false })
+  graphSvg.onmousemove = ev => {
+    if (!panning) return
+    graphTrans.x += ev.clientX - panStart.x
+    graphTrans.y += ev.clientY - panStart.y
+    panStart = { x: ev.clientX, y: ev.clientY }
+    root.setAttribute('transform', `translate(${graphTrans.x},${graphTrans.y}) scale(${graphTrans.k})`)
+  }
+  graphSvg.onwheel = ev => {
+    ev.preventDefault()
+    const factor = ev.deltaY > 0 ? 0.9 : 1.1
+    graphTrans.k = Math.max(0.3, Math.min(3, graphTrans.k * factor))
+    root.setAttribute('transform', `translate(${graphTrans.x},${graphTrans.y}) scale(${graphTrans.k})`)
+  }
+}
+
+function renderGraphPositions(root, byId) {
+  const lines = root.querySelectorAll('line')
+  let i = 0
+  for (const e of graphData.edges) {
+    const a = byId.get(e.from), b = byId.get(e.to)
+    if (!a || !b) continue
+    if (lines[i]) {
+      lines[i].setAttribute('x1', a.x); lines[i].setAttribute('y1', a.y)
+      lines[i].setAttribute('x2', b.x); lines[i].setAttribute('y2', b.y)
+      i++
+    }
+  }
+  const nodes = root.querySelectorAll('g.node')
+  nodes.forEach((g, idx) => {
+    const n = graphNodes[idx]
+    if (n) g.setAttribute('transform', `translate(${n.x},${n.y})`)
+  })
+}
+
+let graphLoading = false
+async function openGraph() {
+  if (graphLoading) return
+  graphLoading = true
+  graphPanel.classList.add('open')
+
+  // 点开先巩固一次：把待处理的情景记忆提炼成语义事实并插入概念图
+  graphStats.textContent = '巩固中...'
+  graphSvg.style.display = 'none'
+  graphEmpty.style.display = 'block'
+  graphEmpty.textContent = '正在巩固记忆并构建图谱，可能需要几十秒...'
+
+  try {
+    await fetch('/api/consolidate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId }),
+    })
+    const r = await fetch('/api/graph?session=' + encodeURIComponent(sessionId))
+    graphData = await r.json()
+    graphStats.textContent = `「${sessionId}」· ${graphData.nodes.length} 节点 · ${graphData.edges.length} 连线`
+    graphTrans = { x: 0, y: 0, k: 1 }
+    renderGraph()
+  } catch (e) {
+    graphEmpty.style.display = 'block'
+    graphEmpty.textContent = '加载失败: ' + e
+  } finally {
+    graphLoading = false
+  }
+}
+
+$('graph-btn').onclick = openGraph
+$('graph-close').onclick = () => { graphPanel.classList.remove('open') }
+window.addEventListener('resize', () => { if (graphPanel.classList.contains('open')) renderGraph() })
 
 fetch('/api/status').then(r => r.json()).then(s => {
   $('status').textContent = s.model + ' · 记忆' + (s.memoryEnabled ? '开' : '关')

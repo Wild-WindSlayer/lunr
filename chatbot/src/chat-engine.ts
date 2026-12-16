@@ -6,6 +6,7 @@ import { SessionLog } from './session-log.js'
 import { MemoryWorker } from './memory-worker.js'
 import { buildSystemPrompt, formatRecalled } from './context.js'
 import { config } from './config.js'
+import { log } from './logger.js'
 
 export interface ChatResult {
   reply: string
@@ -60,8 +61,18 @@ export class ChatEngine {
           count: recalled.length,
           reasons: recalled.map(r => r.reason),
         })
+        log.info('memory', '召回完成', {
+          session: sessionId,
+          count: recalled.length,
+          items: recalled.map(r => ({
+            reason: r.reason,
+            relevance: r.relevance,
+            content: r.episode?.sceneSummary
+              ?? (r.fact ? `${r.fact.subject} ${r.fact.predicate} ${r.fact.object}` : '(无摘要)'),
+          })),
+        })
       } catch (err) {
-        console.error('[recall 失败，降级为无记忆]:', err)
+        log.error('memory', '召回失败，降级为无记忆', { session: sessionId, error: String(err) })
       }
     }
 
@@ -102,9 +113,14 @@ export class ChatEngine {
     }
   }
 
-  /** 手动触发巩固 */
-  async consolidate(): Promise<void> {
-    if (this.worker) await this.worker.runConsolidation()
+  /** 手动触发巩固（可指定会话，不指定则全局） */
+  async consolidate(sessionId?: string): Promise<void> {
+    if (this.worker) await this.worker.runConsolidation(sessionId)
+  }
+
+  /** 概念图快照（Web 可视化用，按会话隔离） */
+  graph(sessionId: string): { nodes: Array<{ id: string; degree: number }>; edges: Array<{ from: string; to: string; relation: string; weight: number }> } {
+    return this.memory?.graph(sessionId) ?? { nodes: [], edges: [] }
   }
 
   /** 列出所有会话（Web 下拉框用） */

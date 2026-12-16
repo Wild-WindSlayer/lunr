@@ -1,4 +1,4 @@
-import { type Episode, type RecalledMemory, type Conflict, type EncodeInput, type RecallInput, type BrainMemoryConfig } from './types.js';
+import { type Episode, type Edge, type RecalledMemory, type Conflict, type EncodeInput, type RecallInput, type BrainMemoryConfig } from './types.js';
 export declare class BrainMemory {
     private readonly db;
     private readonly llm;
@@ -17,7 +17,7 @@ export declare class BrainMemory {
      * 巩固 = 把待处理的情景逐个插入概念图（替代旧的"局部+全局"两阶段）。
      * 每个 episode 只看图摘要（有限大小）+ 预筛相关节点，不做全量比较 —— 避免 wiki 图那种 O(N²) 慢法。
      */
-    consolidate(): Promise<{
+    consolidate(sessionId?: string): Promise<{
         migrated: number;
         links: number;
         conflicts: number;
@@ -33,7 +33,7 @@ export declare class BrainMemory {
     /** 持久化一条边（含冲突检测），返回是否产生冲突 */
     private persistLink;
     /** v3：列出冲突记录 */
-    conflicts(status?: Conflict['status']): Promise<Conflict[]>;
+    conflicts(status?: Conflict['status'], sessionId?: string): Promise<Conflict[]>;
     /** v3：决议冲突。take-existing 保留旧事实 / take-proposed 用新 object 覆盖 / custom 自定义 */
     resolveConflict(conflictId: string, choice: 'take-existing' | 'take-proposed' | 'custom', customObject?: string): Promise<Conflict | undefined>;
     /** v2：突触衰减 + 冷归档 */
@@ -49,6 +49,14 @@ export declare class BrainMemory {
         content: string;
         createdAt: number;
     }[]>;
+    /** 概念图快照：节点（含度数）+ 边，供可视化展示。传 sessionId 只看该会话的图 */
+    graph(sessionId?: string): {
+        nodes: Array<{
+            id: string;
+            degree: number;
+        }>;
+        edges: Edge[];
+    };
     /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
     getEpisode(episodeId: string): Episode | undefined;
     /** 按 id 读取记忆原文（结构化消息数组）。用于按需展开细节，不进常规召回。 */

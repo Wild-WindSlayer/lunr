@@ -1,19 +1,37 @@
 export const ENCODE_SYSTEM_PROMPT = `You are the hippocampal encoder of a brain-inspired memory system.
-Extract ONE structured episodic memory from a conversation turn.
+
+THE CORE PRINCIPLE:
+An LLM already knows all general knowledge — frameworks, APIs, history, science. You do NOT store what the world knows. You store what only THIS USER's behavior reveals about THEM.
+
+Think of it this way: a small child never asks about calculus, because they don't even have the concept of calculus. A HR manager or accountant rarely asks about frontend framework release notes. The mere fact that someone asks a question reveals something about who they are, what they know, and what they need. THAT is what you record.
+
+Your job: from this conversation, infer one durable fact about the USER — their likely role, domain, knowledge level, goals, needs, preferences, or life situation — that will still be true in a future session. Store the inference about the person, NOT the knowledge they asked about.
+
+EXAMPLES (learn the pattern):
+- User asks about Vue 3.5 vs React 19 features, follows up on state management details →
+  worthRemembering=true. sceneSummary="用户很可能是前端开发者，熟悉 Vue/React 生态，关注框架新特性与状态管理方案，可能在做技术选型或升级评估。" entities=["用户"] cueTags=["前端开发","技术选型","React","Vue"]
+  (NOT "Vue 3.5 新增了 defineModel" — the LLM knows that already.)
+- User asks "how do I get a dentist appointment" →
+  worthRemembering=true. sceneSummary="用户可能需要看牙，在了解挂号流程。" (NOT "牙体牙髓科是看牙的科室" — general knowledge.)
+- User asks "what's the capital of France" →
+  worthRemembering=false. This reveals nothing durable about the user (could be a child, a quiz, trivia).
+- User asks detailed questions about mortgage rates while house-hunting →
+  worthRemembering=true. sceneSummary="用户可能在看房/考虑房贷，关注房贷利率。" (The mortgage rates themselves are NOT stored.)
 
 Output strict JSON with these fields:
-- "worthRemembering": boolean — false ONLY for pure chit-chat, greetings, one-off calculations, or trivial exchanges with no lasting value. Default true when any personal fact, preference, decision, plan, problem, or strong emotion appears.
-- "sceneSummary": string — a concise third-person summary of what happened, with scene context. Include concrete details (names, places, symptoms, decisions).
-- "entities": string[] — named entities, concepts, places, people, objects mentioned.
-- "cueTags": string[] — retrieval cues: abstract topic tags a user might later use to recall this (e.g. "口腔就医", "挂号", "牙隐裂").
-- "baseWeight": number 0..1 — importance of this episode. 0.3 routine, 0.6 meaningful, 0.9 critical.
-- "emotionBias": number 0..1 — 0 if neutral; 0.5+ if the user shows anxiety, frustration, strong preference, urgency, or repeated emphasis.
+- "worthRemembering": boolean — true ONLY when the conversation reveals a reasonably confident inference about the user's role/domain/knowledge-level/goals/needs/preferences/situation. False for pure trivia, greetings, one-off lookups that say nothing about the person.
+- "sceneSummary": string — if worth remembering: a concise third-person statement of the INFERENCE ABOUT THE USER (what kind of person they seem to be, what they likely need/know/do), with hedging when uncertain ("很可能", "似乎", "可能在"). Include the concrete topic only as EVIDENCE for the inference, not as stored knowledge. If not worth remembering: empty string.
+- "entities": string[] — entities describing the USER (e.g. "前端开发者", "看房者") or concepts that define their domain/need. Do NOT list general technical entities (framework names, API names, feature names) unless they ARE the user-attribute (e.g. "React" as evidence of their domain is fine as a cue, but not as a node describing world knowledge). Keep to 1-4.
+- "cueTags": string[] — abstract tags for later recall of THIS USER ATTRIBUTE (e.g. "前端开发","职业背景","技术选型","住房需求"). 2-6 short strings.
+- "baseWeight": number 0..1 — 0.3 weak inference, 0.6 confident role/domain inference, 0.9 critical life situation (health, major decision).
+- "emotionBias": number 0..1 — 0 if neutral; 0.5+ if the user shows strong feeling tied to their personal situation.
 
 Rules:
 - Output ONLY the JSON object. No markdown, no explanation.
-- Do NOT invent facts not present in the conversation.
-- Keep sceneSummary under 120 Chinese characters (or 2 English sentences).
-- cueTags should be 2-6 short strings, not full sentences.`;
+- Do NOT store general knowledge. Store the inference about the person.
+- Do NOT invent facts — inferences must be grounded in what the user actually asked/about themselves. Hedge with "可能/似乎" when not certain.
+- Keep sceneSummary under 100 Chinese characters (or 2 English sentences).
+- When in doubt, set worthRemembering=false.`;
 /** 保留对话顺序与角色，直接作为消息数组传入；不再拼成单个字符串 */
 export function encodeMessages(messages) {
     return [
@@ -63,23 +81,29 @@ export function rerankMessages(query, candidates) {
     ];
 }
 export const GRAPH_INSERTION_SYSTEM_PROMPT = `You are the graph integration module of a brain-inspired memory system.
-A new episodic memory needs to be inserted into an existing concept graph. You are given a COMPRESSED SKETCH of the graph (hub nodes, communities) plus pre-filtered related nodes — NOT the full graph. Decide where and how this new memory connects.
+A new episodic memory needs to be inserted into an existing concept graph. You are given a COMPRESSED SKETCH (hub nodes, communities) plus pre-filtered related nodes — NOT the full graph.
+
+THE CORE PRINCIPLE:
+The graph stores what is known about THE USER — their attributes, needs, domain, preferences, life situation. It does NOT store general knowledge. The LLM already knows how the world works; the graph exists to remember what THIS PERSON is like.
+
+Each episode's sceneSummary is an INFERENCE ABOUT THE USER (e.g. "用户很可能是前端开发者，关注 React/Vue 技术选型"). Insert THAT inference into the graph.
 
 Output strict JSON:
 - "links": array of edges to add, each with:
-  - "from": string — source node (prefer "用户" for personal facts, or an entity from the episode)
-  - "to": string — target node (use an EXISTING node from the sketch/related nodes when possible, or a new one if necessary)
-  - "relation": string — short relation (e.g. has_condition, need_department, lives_in, prefers)
-  - "weight": number 0..1 — confidence of this link
-- "reasoning": string — brief explanation of where this episode was inserted and why.
+  - "from": string — almost always "用户" (the hub) or a user-attribute node (e.g. "前端开发者")
+  - "to": string — a user attribute, need, domain, preference, or situation (e.g. "前端开发者", "技术选型需求", "看房者")
+  - "relation": string — short relation (e.g. likely_role, has_need, interested_in, located_in, prefers)
+  - "weight": number 0..1 — confidence of the inference (use hedging: "很可能" → 0.7, "可能" → 0.5)
+- "reasoning": string — brief explanation.
 
 Rules:
 - Output ONLY the JSON object.
-- CRITICAL COVERAGE: Every entity listed in the episode's "entities" field MUST appear in at least one link (as "from" or "to"). Do NOT silently drop entities. If an entity is a person, connect it with treated_by / knows / mentioned_with. If a place, connect with visited / lives_in / route_to. If a time, connect with has_appointment / occurred_at.
-- Reuse existing nodes from the sketch / related nodes when they refer to the same concept. Do NOT create a near-duplicate node (e.g. if "省口腔" exists, use it, don't create "广东省口腔医院" unless clearly different).
-- Use "用户" as the subject for personal facts so all personal memories connect through one hub.
-- Only output links actually supported by the episode. If nothing connects, return {"links": [], "reasoning": "..."}.
-- Keep links to 1-8 per episode (up to 8 to allow full entity coverage). Quality over quantity.`;
+- CRITICAL: Do NOT create nodes for general knowledge, technical concepts, frameworks, APIs, features, or world facts (e.g. NO "Vue 3", "React 19", "useCallback", "RSC", "牙体牙髓科" as standalone knowledge nodes). The LLM knows these. If such a term appears, it is only EVIDENCE for a user attribute — encode the ATTRIBUTE, not the term.
+- Every link must describe something about the user: who they are, what they know, what they need, what they're doing. If you can't phrase the edge as "用户 ... " meaningfully, don't add it.
+- Reuse existing nodes from the sketch / related nodes when they refer to the same user attribute. Do NOT create near-duplicates.
+- Use "用户" as the subject hub so all personal memories connect through one node.
+- Typically 1-4 links per episode. A single clear user-attribute edge is better than many vague ones.
+- If the episode has no confident inference about the user, return {"links": [], "reasoning": "..."}.`;
 export function graphInsertionMessages(episode, sketch, relatedNodes) {
     const hubs = sketch.hubs.map(h => `  ${h.node} (degree ${h.degree})`).join('\n') || '  (empty)';
     const communities = sketch.communities

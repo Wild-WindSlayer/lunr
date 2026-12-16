@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS episodes (
 
 CREATE TABLE IF NOT EXISTS facts (
   id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL DEFAULT 'default',
   subject TEXT NOT NULL,
   predicate TEXT NOT NULL,
   object TEXT NOT NULL,
@@ -37,7 +38,8 @@ CREATE TABLE IF NOT EXISTS edges (
   relation TEXT NOT NULL,
   weight REAL NOT NULL,
   created_at INTEGER NOT NULL,
-  PRIMARY KEY (from_id, to_id, relation)
+  session_id TEXT NOT NULL DEFAULT 'default',
+  PRIMARY KEY (session_id, from_id, to_id, relation)
 );
 
 CREATE TABLE IF NOT EXISTS audit (
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS audit (
 
 CREATE TABLE IF NOT EXISTS conflicts (
   id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL DEFAULT 'default',
   fact_id TEXT NOT NULL,
   subject TEXT NOT NULL,
   predicate TEXT NOT NULL,
@@ -69,6 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_episodes_status ON episodes(status);
 CREATE INDEX IF NOT EXISTS idx_episodes_weight ON episodes(base_weight);
 CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_id);
 CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id);
+
 CREATE INDEX IF NOT EXISTS idx_audit_episode ON audit(episode_id);
 CREATE INDEX IF NOT EXISTS idx_conflicts_status ON conflicts(status);
 CREATE INDEX IF NOT EXISTS idx_facts_lookup ON facts(subject, predicate);
@@ -125,6 +129,7 @@ function toEpisode(row) {
 function toFact(row) {
     return {
         id: row['id'],
+        sessionId: row['session_id'] ?? 'default',
         subject: row['subject'],
         predicate: row['predicate'],
         object: row['object'],
@@ -136,6 +141,7 @@ function toFact(row) {
 }
 function toEdge(row) {
     return {
+        sessionId: row['session_id'] ?? 'default',
         from: row['from_id'],
         to: row['to_id'],
         relation: row['relation'],
@@ -156,6 +162,7 @@ function toAudit(row) {
 function toConflict(row) {
     return {
         id: row['id'],
+        sessionId: row['session_id'] ?? 'default',
         factId: row['fact_id'],
         subject: row['subject'],
         predicate: row['predicate'],
@@ -186,6 +193,50 @@ export class MemoryDB {
         }
         catch {
             // 列已存在，忽略
+        }
+        this.migrateSessionIsolation();
+    }
+    /**
+     * 会话隔离迁移：旧库的 edges/facts 没有 session_id，且 edges 主键不含会话。
+     * SQLite 不能用 ALTER 改主键，所以重建表并把旧数据归到 'default' 会话。
+     */
+    migrateSessionIsolation() {
+        const edgeCols = this.db.prepare('PRAGMA table_info(edges)').all();
+        const hasSession = edgeCols.some(c => c.name === 'session_id');
+        // 通过建表 SQL 判断主键是否已含 session_id（ALTER 加的列不在主键里）
+        const tableSql = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='edges'").get()?.sql ?? '';
+        const pkHasSession = tableSql.includes('PRIMARY KEY (session_id');
+        if (!hasSession || !pkHasSession) {
+            // 旧结构：重建 edges 表，旧边归入 default 会话
+            this.db.exec(`
+        BEGIN;
+        ALTER TABLE edges RENAME TO edges_old;
+        CREATE TABLE edges (
+          from_id TEXT NOT NULL,
+          to_id TEXT NOT NULL,
+          relation TEXT NOT NULL,
+          weight REAL NOT NULL,
+          created_at INTEGER NOT NULL,
+          session_id TEXT NOT NULL DEFAULT 'default',
+          PRIMARY KEY (session_id, from_id, to_id, relation)
+        );
+        INSERT INTO edges (from_id, to_id, relation, weight, created_at, session_id)
+          SELECT from_id, to_id, relation, weight, created_at, 'default' FROM edges_old;
+        DROP TABLE edges_old;
+        CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_id);
+        CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id);
+        COMMIT;
+      `);
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_edges_session ON edges(session_id)');
+        const factCols = this.db.prepare('PRAGMA table_info(facts)').all();
+        if (!factCols.some(c => c.name === 'session_id')) {
+            this.db.exec("ALTER TABLE facts ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'");
+        }
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_facts_session ON facts(session_id)');
+        const conflictCols = this.db.prepare('PRAGMA table_info(conflicts)').all();
+        if (!conflictCols.some(c => c.name === 'session_id')) {
+            this.db.exec("ALTER TABLE conflicts ADD COLUMN session_id TEXT NOT NULL DEFAULT 'default'");
         }
     }
     close() {
@@ -258,26 +309,34 @@ export class MemoryDB {
     }
     insertFact(f) {
         this.db.prepare(`
-      INSERT INTO facts (id, subject, predicate, object, confidence, source_episodes, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(f.id, f.subject, f.predicate, f.object, f.confidence, JSON.stringify(f.sourceEpisodes), f.createdAt, f.updatedAt);
+      INSERT INTO facts (id, session_id, subject, predicate, object, confidence, source_episodes, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(f.id, f.sessionId, f.subject, f.predicate, f.object, f.confidence, JSON.stringify(f.sourceEpisodes), f.createdAt, f.updatedAt);
     }
-    allFacts() {
-        return this.db.prepare('SELECT * FROM facts ORDER BY confidence DESC').all().map(toFact);
+    allFacts(sessionId) {
+        const rows = sessionId
+            ? this.db.prepare('SELECT * FROM facts WHERE session_id = ? ORDER BY confidence DESC').all(sessionId)
+            : this.db.prepare('SELECT * FROM facts ORDER BY confidence DESC').all();
+        return rows.map(toFact);
     }
     upsertEdge(edge) {
         this.db.prepare(`
-      INSERT INTO edges (from_id, to_id, relation, weight, created_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(from_id, to_id, relation) DO UPDATE SET weight = excluded.weight
-    `).run(edge.from, edge.to, edge.relation, edge.weight, edge.createdAt);
+      INSERT INTO edges (session_id, from_id, to_id, relation, weight, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id, from_id, to_id, relation) DO UPDATE SET weight = excluded.weight
+    `).run(edge.sessionId, edge.from, edge.to, edge.relation, edge.weight, edge.createdAt);
     }
-    neighbors(node) {
-        const rows = this.db.prepare('SELECT * FROM edges WHERE from_id = ? OR to_id = ?').all(node, node);
+    neighbors(node, sessionId) {
+        const rows = sessionId
+            ? this.db.prepare('SELECT * FROM edges WHERE session_id = ? AND (from_id = ? OR to_id = ?)').all(sessionId, node, node)
+            : this.db.prepare('SELECT * FROM edges WHERE from_id = ? OR to_id = ?').all(node, node);
         return rows.map(toEdge);
     }
-    allEdges() {
-        return this.db.prepare('SELECT * FROM edges').all().map(toEdge);
+    allEdges(sessionId) {
+        const rows = sessionId
+            ? this.db.prepare('SELECT * FROM edges WHERE session_id = ?').all(sessionId)
+            : this.db.prepare('SELECT * FROM edges').all();
+        return rows.map(toEdge);
     }
     appendAudit(episodeId, version, action, content) {
         this.db.prepare(`
@@ -290,13 +349,17 @@ export class MemoryDB {
         return rows.map(toAudit);
     }
     /** 查找同 subject+predicate 的已有事实（冲突检测用） */
-    findFact(subject, predicate) {
-        const row = this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? ORDER BY confidence DESC LIMIT 1').get(subject, predicate);
+    findFact(subject, predicate, sessionId) {
+        const row = (sessionId
+            ? this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? AND session_id = ? ORDER BY confidence DESC LIMIT 1').get(subject, predicate, sessionId)
+            : this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? ORDER BY confidence DESC LIMIT 1').get(subject, predicate));
         return row ? toFact(row) : undefined;
     }
     /** 按三元组精确查找事实（多值关系判重用） */
-    findFactByTriple(subject, predicate, object) {
-        const row = this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? AND object = ? LIMIT 1').get(subject, predicate, object);
+    findFactByTriple(subject, predicate, object, sessionId) {
+        const row = (sessionId
+            ? this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? AND object = ? AND session_id = ? LIMIT 1').get(subject, predicate, object, sessionId)
+            : this.db.prepare('SELECT * FROM facts WHERE subject = ? AND predicate = ? AND object = ? LIMIT 1').get(subject, predicate, object));
         return row ? toFact(row) : undefined;
     }
     updateFact(f) {
@@ -307,19 +370,28 @@ export class MemoryDB {
     }
     insertConflict(c) {
         this.db.prepare(`
-      INSERT INTO conflicts (id, fact_id, subject, predicate, existing_object, proposed_object,
+      INSERT INTO conflicts (id, session_id, fact_id, subject, predicate, existing_object, proposed_object,
         existing_confidence, proposed_confidence, status, resolution, created_at, resolved_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(c.id, c.factId, c.subject, c.predicate, c.existingObject, c.proposedObject, c.existingConfidence, c.proposedConfidence, c.status, c.resolution, c.createdAt, c.resolvedAt);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(c.id, c.sessionId, c.factId, c.subject, c.predicate, c.existingObject, c.proposedObject, c.existingConfidence, c.proposedConfidence, c.status, c.resolution, c.createdAt, c.resolvedAt);
     }
     getConflict(id) {
         const row = this.db.prepare('SELECT * FROM conflicts WHERE id = ?').get(id);
         return row ? toConflict(row) : undefined;
     }
-    listConflicts(status) {
-        const rows = status
-            ? this.db.prepare('SELECT * FROM conflicts WHERE status = ? ORDER BY created_at DESC').all(status)
-            : this.db.prepare('SELECT * FROM conflicts ORDER BY created_at DESC').all();
+    listConflicts(status, sessionId) {
+        const clauses = [];
+        const args = [];
+        if (status) {
+            clauses.push('status = ?');
+            args.push(status);
+        }
+        if (sessionId) {
+            clauses.push('session_id = ?');
+            args.push(sessionId);
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+        const rows = this.db.prepare(`SELECT * FROM conflicts ${where} ORDER BY created_at DESC`).all(...args);
         return rows.map(toConflict);
     }
     resolveConflict(id, resolution, status) {

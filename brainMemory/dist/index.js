@@ -133,10 +133,10 @@ export class BrainMemory {
             ...cues.cues, ...cues.entities,
             ...episodes.flatMap(e => e.entities),
         ]);
-        const activated = this.spreadActivation(graphNodes);
+        const activated = this.spreadActivation(graphNodes, input.sessionId);
         // 3. 语义图联想：放宽匹配——fact 的 subject/object 命中激活节点，
         //    或 sourceEpisodes 命中相关 episode，都算
-        const allFacts = this.db.allFacts();
+        const allFacts = this.db.allFacts(input.sessionId);
         const relevantEpisodeIds = new Set(episodes.map(e => e.id));
         const coveredByFact = new Set();
         for (const { node, distance, strength, path } of activated) {
@@ -213,10 +213,12 @@ export class BrainMemory {
      * 巩固 = 把待处理的情景逐个插入概念图（替代旧的"局部+全局"两阶段）。
      * 每个 episode 只看图摘要（有限大小）+ 预筛相关节点，不做全量比较 —— 避免 wiki 图那种 O(N²) 慢法。
      */
-    async consolidate() {
-        const candidates = this.db.allEpisodes('active')
-            .filter(e => this.currentWeight(e) >= 0.5 && !this.isConsolidated(e.id))
-            .slice(0, 20);
+    async consolidate(sessionId) {
+        let candidates = this.db.allEpisodes('active')
+            .filter(e => this.currentWeight(e) >= 0.5 && !this.isConsolidated(e.id));
+        if (sessionId)
+            candidates = candidates.filter(e => e.sessionId === sessionId);
+        candidates = candidates.slice(0, 20);
         let migrated = 0;
         let links = 0;
         let conflicts = 0;
@@ -238,7 +240,8 @@ export class BrainMemory {
      * 关键：LLM 看的是压缩的图轮廓，不是全量边；新记忆从一开始就接入整体图，不存在孤岛。
      */
     async insertIntoGraph(episode) {
-        const edges = this.db.allEdges();
+        const sessionId = episode.sessionId;
+        const edges = this.db.allEdges(sessionId);
         const sketch = buildGraphSketch(edges);
         const relatedNodes = findRelatedNodes(dedupe([...episode.entities, ...episode.cueTags]), edges, 10);
         const raw = await this.llm.chatJSON(graphInsertionMessages({ summary: episode.sceneSummary, entities: episode.entities, cueTags: episode.cueTags }, sketch, relatedNodes));
@@ -264,33 +267,21 @@ export class BrainMemory {
             coveredNodes.add(from);
             coveredNodes.add(to);
             const link = { ...rawLink, from, to, relation: normalizeRelation(rawLink.relation) };
-            const conflict = this.persistLink(link, episode.id, now);
+            const conflict = this.persistLink(link, episode.id, now, sessionId);
             if (conflict)
                 conflicts += 1;
             else
                 written += 1;
         }
-        // 完整性校验：LLM 可能漏掉某些实体，用确定性规则补边，确保每个实体都进图
-        for (const entity of episode.entities) {
-            const norm = normalizeNodeName(entity, existingNodes);
-            if (coveredNodes.has(norm))
-                continue;
-            // 孤立实体 → 只补一条弱关联边到"用户"枢纽，让图连通
-            // 不写 facts、不触发冲突检测：mentioned_with 只是结构连通，不是可召回的事实
-            this.db.upsertEdge({
-                from: '用户', to: norm, relation: 'mentioned_with', weight: 0.5, createdAt: now,
-            });
-            coveredNodes.add(norm);
-            existingNodes.add(norm);
-            written += 1;
-        }
+        // 不再强制补边：entities 现在表示用户属性，而非必须入图的通用知识实体。
+        // LLM 没连的边说明它判断不值得入图，确定性补边只会把通用知识塞回图里。
         return { links: written, conflicts };
     }
     /** 持久化一条边（含冲突检测），返回是否产生冲突 */
-    persistLink(link, episodeId, now) {
+    persistLink(link, episodeId, now, sessionId) {
         // 多值关系（用户可以有多个医生/医院/偏好）：按三元组判重，不判冲突
         if (isMultiValuedRelation(link.relation)) {
-            const triple = this.db.findFactByTriple(link.from, link.relation, link.to);
+            const triple = this.db.findFactByTriple(link.from, link.relation, link.to, sessionId);
             if (triple) {
                 triple.sourceEpisodes = dedupe([...triple.sourceEpisodes, episodeId]);
                 triple.confidence = round(Math.max(triple.confidence, link.weight));
@@ -299,22 +290,23 @@ export class BrainMemory {
             }
             else {
                 const fact = {
-                    id: randomUUID(), subject: link.from, predicate: link.relation, object: link.to,
+                    id: randomUUID(), sessionId, subject: link.from, predicate: link.relation, object: link.to,
                     confidence: link.weight, sourceEpisodes: [episodeId], createdAt: now, updatedAt: now,
                 };
                 SemanticFactSchema.parse(fact);
                 this.db.insertFact(fact);
             }
             this.db.upsertEdge({
-                from: link.from, to: link.to, relation: link.relation, weight: link.weight, createdAt: now,
+                sessionId, from: link.from, to: link.to, relation: link.relation, weight: link.weight, createdAt: now,
             });
             return false;
         }
         // 单值关系：同 subject+predicate 不同 object = 真冲突（如先住天河后改越秀）
-        const existing = this.db.findFact(link.from, link.relation);
+        const existing = this.db.findFact(link.from, link.relation, sessionId);
         if (existing && existing.object !== link.to) {
             this.db.insertConflict({
                 id: randomUUID(),
+                sessionId,
                 factId: existing.id,
                 subject: link.from,
                 predicate: link.relation,
@@ -338,6 +330,7 @@ export class BrainMemory {
         else {
             const fact = {
                 id: randomUUID(),
+                sessionId,
                 subject: link.from,
                 predicate: link.relation,
                 object: link.to,
@@ -350,21 +343,22 @@ export class BrainMemory {
             this.db.insertFact(fact);
         }
         this.db.upsertEdge({
-            from: link.from, to: link.to, relation: link.relation,
+            sessionId, from: link.from, to: link.to, relation: link.relation,
             weight: link.weight, createdAt: now,
         });
         return false;
     }
     /** v3：列出冲突记录 */
-    async conflicts(status) {
-        return this.db.listConflicts(status);
+    async conflicts(status, sessionId) {
+        return this.db.listConflicts(status, sessionId);
     }
     /** v3：决议冲突。take-existing 保留旧事实 / take-proposed 用新 object 覆盖 / custom 自定义 */
     async resolveConflict(conflictId, choice, customObject) {
         const conflict = this.db.getConflict(conflictId);
         if (!conflict || conflict.status !== 'pending')
             return undefined;
-        const fact = this.db.findFact(conflict.subject, conflict.predicate);
+        const sessionId = conflict.sessionId;
+        const fact = this.db.findFact(conflict.subject, conflict.predicate, sessionId);
         let resolution = choice;
         if (fact && choice === 'take-proposed') {
             fact.object = conflict.proposedObject;
@@ -372,7 +366,7 @@ export class BrainMemory {
             fact.updatedAt = Date.now();
             this.db.updateFact(fact);
             this.db.upsertEdge({
-                from: fact.subject, to: fact.object, relation: fact.predicate,
+                sessionId, from: fact.subject, to: fact.object, relation: fact.predicate,
                 weight: fact.confidence, createdAt: Date.now(),
             });
         }
@@ -405,6 +399,19 @@ export class BrainMemory {
     /** 审计：查看记忆条目版本历史 */
     async history(episodeId) {
         return this.db.auditFor(episodeId);
+    }
+    /** 概念图快照：节点（含度数）+ 边，供可视化展示。传 sessionId 只看该会话的图 */
+    graph(sessionId) {
+        const edges = this.db.allEdges(sessionId);
+        const degree = new Map();
+        for (const e of edges) {
+            degree.set(e.from, (degree.get(e.from) ?? 0) + 1);
+            degree.set(e.to, (degree.get(e.to) ?? 0) + 1);
+        }
+        const nodes = [...degree.entries()]
+            .map(([id, d]) => ({ id, degree: d }))
+            .sort((a, b) => b.degree - a.degree);
+        return { nodes, edges };
     }
     /** 按 id 读取当前记忆条目（含最新的 status / 权重 / 版本） */
     getEpisode(episodeId) {
@@ -469,7 +476,7 @@ export class BrainMemory {
      * 一个节点可被多条路径激活，取最大值（认知模型中突触强度不简单线性叠加）。
      * 迭代到收敛（所有节点激活变化 < epsilon）或达到 maxIterations。
      */
-    spreadActivation(seeds) {
+    spreadActivation(seeds, sessionId) {
         const DECAY = 0.6; // 每跳激活衰减系数
         const THRESHOLD = 0.05; // 低于此激活值不再扩散
         const MAX_ITERATIONS = 4;
@@ -489,7 +496,7 @@ export class BrainMemory {
             for (const [node, a] of activation) {
                 if (a < THRESHOLD)
                     continue;
-                for (const edge of this.db.neighbors(node)) {
+                for (const edge of this.db.neighbors(node, sessionId)) {
                     const neighbor = edge.from === node ? edge.to : edge.from;
                     if (seeds.has(neighbor))
                         continue;

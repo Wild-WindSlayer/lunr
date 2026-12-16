@@ -25,6 +25,7 @@ export declare const EpisodeSchema: z.ZodObject<{
 export type Episode = z.infer<typeof EpisodeSchema>;
 export declare const SemanticFactSchema: z.ZodObject<{
     id: z.ZodString;
+    sessionId: z.ZodString;
     subject: z.ZodString;
     predicate: z.ZodString;
     object: z.ZodString;
@@ -35,6 +36,7 @@ export declare const SemanticFactSchema: z.ZodObject<{
 }, z.core.$strip>;
 export type SemanticFact = z.infer<typeof SemanticFactSchema>;
 export declare const EdgeSchema: z.ZodObject<{
+    sessionId: z.ZodString;
     from: z.ZodString;
     to: z.ZodString;
     relation: z.ZodString;
@@ -60,6 +62,7 @@ export declare const AuditEntrySchema: z.ZodObject<{
 export type AuditEntry = z.infer<typeof AuditEntrySchema>;
 export declare const ConflictSchema: z.ZodObject<{
     id: z.ZodString;
+    sessionId: z.ZodString;
     factId: z.ZodString;
     subject: z.ZodString;
     predicate: z.ZodString;

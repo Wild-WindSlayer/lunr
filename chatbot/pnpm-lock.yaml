@@ -11,6 +11,9 @@ importers:
       lunr-memory:
         specifier: file:../brainMemory
         version: file:../brainMemory
+      marked:
+        specifier: ^18.4.1
+        version: 18.4.1
       zod:
         specifier: ^4.6.6
         version: 4.6.7
@@ -200,6 +203,11 @@ packages:
     resolution: {directory: ../brainMemory, type: directory}
     engines: {node: '>=26.13.1'}
 
+  marked@18.4.1:
+    resolution: {integrity: sha512-t0LCLuEv9HH38OZDnLhwUQZ/bwCeg0tK8eY3ssZHKEtiYW0nS5CKWqwETSt/pP6OC46Zwa26S1m5bwbjKTJgPA==}
+    engines: {node: '>= 20'}
+    hasBin: true
+
   tsx@4.23.15:
     resolution: {integrity: sha512-Yiex1Ovn8z2xPpOWckIiysV1SSyRMY9BkLF++q0yKiDxCqRhosKfMg3janKkiLBwZ5c/YryloKwGZcrEmtwxKw==}
     engines: {node: '>=18.0.0'}
@@ -335,6 +343,8 @@ snapshots:
   lunr-memory@file:../brainMemory:
     dependencies:
       zod: 4.6.7
+
+  marked@18.4.1: {}
 
   tsx@4.23.15:
     dependencies:

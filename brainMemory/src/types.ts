@@ -24,6 +24,7 @@ export type Episode = z.infer<typeof EpisodeSchema>
 
 export const SemanticFactSchema = z.object({
   id: z.string().uuid(),
+  sessionId: z.string(),
   subject: z.string().min(1),
   predicate: z.string().min(1),
   object: z.string().min(1),
@@ -36,6 +37,7 @@ export const SemanticFactSchema = z.object({
 export type SemanticFact = z.infer<typeof SemanticFactSchema>
 
 export const EdgeSchema = z.object({
+  sessionId: z.string(),
   from: z.string().min(1),
   to: z.string().min(1),
   relation: z.string().min(1),
@@ -58,6 +60,7 @@ export type AuditEntry = z.infer<typeof AuditEntrySchema>
 
 export const ConflictSchema = z.object({
   id: z.string().uuid(),
+  sessionId: z.string(),
   factId: z.string(),
   subject: z.string(),
   predicate: z.string(),

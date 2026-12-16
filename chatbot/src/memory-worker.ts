@@ -87,17 +87,21 @@ export class MemoryWorker {
     })
   }
 
-  /** 手动触发一次巩固 + 衰减（Web 按钮 / CLI 命令共用） */
-  async runConsolidation(): Promise<void> {
-    log.info('worker', '巩固开始')
+  /** 触发一次巩固 + 衰减（Web 按钮可指定会话；定时任务走全局） */
+  async runConsolidation(sessionId?: string): Promise<void> {
+    log.info('worker', '巩固开始', sessionId ? { session: sessionId } : undefined)
     try {
-      const c = await this.memory.consolidate()
+      const c = await this.memory.consolidate(sessionId)
       const d = await this.memory.decay()
-      this.log.append('system', 'memory/consolidated', { ...c })
-      this.log.append('system', 'memory/decayed', { ...d })
-      this.state.lastConsolidationDate = this.dayKey(new Date())
-      this.saveState()
+      this.log.append(sessionId ?? 'system', 'memory/consolidated', { ...c })
+      this.log.append(sessionId ?? 'system', 'memory/decayed', { ...d })
+      // 只有全局巩固才更新每日标记；单会话手动巩固不影响定时任务判断
+      if (!sessionId) {
+        this.state.lastConsolidationDate = this.dayKey(new Date())
+        this.saveState()
+      }
       log.info('worker', '巩固完成', {
+        ...(sessionId ? { session: sessionId } : {}),
         migrated: c.migrated, links: c.links, conflicts: c.conflicts, archived: d.archived,
       })
     } catch (err) {

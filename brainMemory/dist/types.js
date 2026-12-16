@@ -20,6 +20,7 @@ export const EpisodeSchema = z.object({
 });
 export const SemanticFactSchema = z.object({
     id: z.string().uuid(),
+    sessionId: z.string(),
     subject: z.string().min(1),
     predicate: z.string().min(1),
     object: z.string().min(1),
@@ -29,6 +30,7 @@ export const SemanticFactSchema = z.object({
     updatedAt: z.number().int().positive(),
 });
 export const EdgeSchema = z.object({
+    sessionId: z.string(),
     from: z.string().min(1),
     to: z.string().min(1),
     relation: z.string().min(1),
@@ -45,6 +47,7 @@ export const AuditEntrySchema = z.object({
 });
 export const ConflictSchema = z.object({
     id: z.string().uuid(),
+    sessionId: z.string(),
     factId: z.string(),
     subject: z.string(),
     predicate: z.string(),
