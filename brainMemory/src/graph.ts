@@ -1,4 +1,4 @@
-import type { Edge, GraphSketch } from './types.js'
+import type { Edge, Episode, GraphSketch } from './types.js'
 
 const MAX_HUBS = 20
 const MAX_COMMUNITIES = 8
@@ -81,18 +81,13 @@ export function findRelatedNodes(terms: string[], edges: Edge[], limit = 10): st
 }
 
 /**
- * 节点名归一化：把"张明医生"和"张明"合并成一个规范节点。
- * 规则：现有节点与新节点互为子串时，取较短者作为规范名（先出现者优先）。
- * 防止 LLM 为同一实体创建多个节点，稀释图连通性。
+ * 节点名归一化：把语义重叠的节点名收敛到已有节点，避免稀释图连通性。
+ * 互为子串时保留已有名称，防止每次新写入都改名导致图节点漂移。
  */
 export function normalizeNodeName(name: string, existingNodes: Set<string>): string {
-  // 精确命中
   if (existingNodes.has(name)) return name
-  // 互为子串：找最短的匹配
   for (const existing of existingNodes) {
-    if (existing.includes(name) || name.includes(existing)) {
-      return existing.length <= name.length ? existing : name
-    }
+    if (existing.includes(name) || name.includes(existing)) return existing
   }
   return name
 }
@@ -151,6 +146,52 @@ const MULTI_VALUED_RELATIONS = new Set([
 /** 是否多值关系（多值关系不触发"同 subject+predicate 不同 object"冲突） */
 export function isMultiValuedRelation(relation: string): boolean {
   return MULTI_VALUED_RELATIONS.has(relation.toLowerCase().trim())
+}
+
+const GENERIC_TERMS = new Set(['用户', '用户属性', '可能', '很可能', '似乎', '正在', '相关', '关注'])
+
+function episodeTerms(episode: Episode): Set<string> {
+  const terms = new Set<string>()
+  for (const raw of [...episode.entities, ...episode.cueTags]) {
+    const term = raw.trim().toLowerCase()
+    if (term.length >= 2 && !GENERIC_TERMS.has(term)) terms.add(term)
+  }
+  const ascii = episode.sceneSummary.toLowerCase().match(/[a-z0-9][a-z0-9+#.-]*/g) ?? []
+  for (const token of ascii) {
+    if (token.length >= 2 && !GENERIC_TERMS.has(token)) terms.add(token)
+  }
+  return terms
+}
+
+/** 按显式实体/线索找语义可能重叠的 Episode 组；最终是否合并交给 LLM 判断 */
+export function similarEpisodeGroups(episodes: Episode[], threshold = 0.3): Episode[][] {
+  const terms = episodes.map(episodeTerms)
+  const parent = episodes.map((_, i) => i)
+  const find = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]!]!
+      i = parent[i]!
+    }
+    return i
+  }
+  const union = (a: number, b: number): void => { parent[find(a)] = find(b) }
+
+  for (let i = 0; i < episodes.length; i++) {
+    for (let j = i + 1; j < episodes.length; j++) {
+      const a = terms[i]!, b = terms[j]!
+      if (a.size === 0 || b.size === 0) continue
+      let shared = 0
+      for (const term of a) if (b.has(term)) shared += 1
+      if (shared / Math.min(a.size, b.size) >= threshold) union(i, j)
+    }
+  }
+
+  const groups = new Map<number, Episode[]>()
+  episodes.forEach((episode, i) => {
+    const root = find(i)
+    groups.set(root, [...(groups.get(root) ?? []), episode])
+  })
+  return [...groups.values()].filter(group => group.length >= 2)
 }
 
 /** 查询关键词 → 相关 predicate 的映射（粗排用，纯算法零成本） */

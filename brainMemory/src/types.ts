@@ -51,7 +51,7 @@ export const AuditEntrySchema = z.object({
   id: z.string().uuid(),
   episodeId: z.string(),
   version: z.number().int().positive(),
-  action: z.enum(['created', 'recalled', 'revised', 'decayed', 'archived', 'consolidated']),
+  action: z.enum(['created', 'recalled', 'revised', 'decayed', 'archived', 'consolidated', 'merged']),
   content: z.string(),
   createdAt: z.number().int().positive(),
 })
@@ -83,6 +83,17 @@ export const RevisionResultSchema = z.object({
   addedDetails: z.array(z.string()),
   reason: z.string(),
 })
+
+export const EpisodeMergePlanSchema = z.object({
+  merge: z.boolean(),
+  targetId: z.string().nullable(),
+  mergedSummary: z.string().min(1),
+  entities: z.array(z.string()),
+  cueTags: z.array(z.string()),
+  reason: z.string(),
+})
+
+export type EpisodeMergePlan = z.infer<typeof EpisodeMergePlanSchema>
 
 export interface RecalledMemory {
   episode?: Episode

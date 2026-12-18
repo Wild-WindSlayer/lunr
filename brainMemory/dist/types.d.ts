@@ -55,6 +55,7 @@ export declare const AuditEntrySchema: z.ZodObject<{
         revised: "revised";
         decayed: "decayed";
         archived: "archived";
+        merged: "merged";
     }>;
     content: z.ZodString;
     createdAt: z.ZodNumber;
@@ -87,6 +88,15 @@ export declare const RevisionResultSchema: z.ZodObject<{
     addedDetails: z.ZodArray<z.ZodString>;
     reason: z.ZodString;
 }, z.core.$strip>;
+export declare const EpisodeMergePlanSchema: z.ZodObject<{
+    merge: z.ZodBoolean;
+    targetId: z.ZodNullable<z.ZodString>;
+    mergedSummary: z.ZodString;
+    entities: z.ZodArray<z.ZodString>;
+    cueTags: z.ZodArray<z.ZodString>;
+    reason: z.ZodString;
+}, z.core.$strip>;
+export type EpisodeMergePlan = z.infer<typeof EpisodeMergePlanSchema>;
 export interface RecalledMemory {
     episode?: Episode;
     fact?: SemanticFact;

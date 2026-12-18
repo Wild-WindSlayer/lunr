@@ -102,7 +102,7 @@ export class MemoryWorker {
       }
       log.info('worker', '巩固完成', {
         ...(sessionId ? { session: sessionId } : {}),
-        migrated: c.migrated, links: c.links, conflicts: c.conflicts, archived: d.archived,
+        migrated: c.migrated, links: c.links, conflicts: c.conflicts, merged: c.merged, archived: d.archived,
       })
     } catch (err) {
       log.error('worker', '巩固失败', { error: String(err) })

@@ -11,6 +11,11 @@ export declare class BrainMemory {
     encode(input: EncodeInput): Promise<Episode | undefined>;
     /** 应用重构合并：新建版本条目，supersedes 指向旧版本，审计链完整保留 */
     private applyRevision;
+    /**
+     * 把语义重叠的情景记忆合并成一条用户画像记忆。
+     * 先用显式实体/线索低成本预筛，再由 LLM 判定；旧版本归档但审计链保留。
+     */
+    private mergeSimilarEpisodes;
     /** v1 核心：线索唤起。图联想优先 → 标签匹配 → 权重排序 */
     recall(input: RecallInput): Promise<RecalledMemory[]>;
     /**
@@ -21,6 +26,7 @@ export declare class BrainMemory {
         migrated: number;
         links: number;
         conflicts: number;
+        merged: number;
     }>;
     /**
      * 把一条 episode 插入概念图：图摘要 + 相关节点预筛 → LLM 输出插入计划 → 写边。
@@ -45,7 +51,7 @@ export declare class BrainMemory {
         id: string;
         episodeId: string;
         version: number;
-        action: "consolidated" | "created" | "recalled" | "revised" | "decayed" | "archived";
+        action: "consolidated" | "created" | "recalled" | "revised" | "decayed" | "archived" | "merged";
         content: string;
         createdAt: number;
     }[]>;

@@ -119,7 +119,7 @@ Rules:
 - Output ONLY the JSON object.
 - CRITICAL: Do NOT create STANDALONE nodes for general knowledge (e.g. a bare "Vue 3" node listing features, a "牙体牙髓科" node explaining what that department treats). The LLM knows those. But DO create edges where such a term is the OBJECT of a user-bound relation: "用户 --need_department--> 牙体牙髓科", "用户 --hospital--> 省口腔", "用户 --domain--> 前端开发". The subject must always be the user (or a user attribute), never a detached world-fact.
 - Every link must describe something about the user: who they are, what they know, what they need, what they're doing, where they're going. If you can't phrase the edge as "用户 ... " meaningfully, don't add it.
-- Reuse existing nodes from the sketch / related nodes when they refer to the same user attribute. Do NOT create near-duplicates.
+- Reuse an existing node from the sketch / related nodes whenever a candidate label denotes the same user attribute, even if phrased differently. Prefer the existing canonical label; create a new node only when the meaning is genuinely distinct. Keep concrete details as objects of user-bound relations when they add information not already captured.
 - Use "用户" as the subject hub so all personal memories connect through one node.
 - Typically 1-4 links per episode. A single clear user-attribute edge is better than many vague ones.
 - If the episode has no confident inference about the user, return {"links": [], "reasoning": "..."}.`
@@ -183,5 +183,36 @@ export function revisionMessages(
     { role: 'user', content: 'New conversation turn:' },
     ...messages.map(m => ({ role: m.role, content: m.text })),
     { role: 'user', content: `Candidate existing memories:\n${list}` },
+  ]
+}
+
+export const EPISODE_MERGE_SYSTEM_PROMPT = `You are the semantic consolidation module of a brain-inspired memory system.
+Several episodic memories were pre-filtered because they may describe overlapping user attributes. Decide whether they should become ONE memory.
+
+Merge when they describe the same durable user attribute, domain, role, skill level, goal, or current focus even if the wording or emphasis differs. A merged memory should read as one coherent profile, not a list of separate events.
+Do NOT merge when they describe different events, unrelated projects, conflicting facts, or merely share one generic word.
+
+Output strict JSON:
+- "merge": boolean — true only when all given memories can be represented by one coherent user profile memory.
+- "targetId": string | null — id of the most complete memory to use as the base; required when merge is true.
+- "mergedSummary": string — concise third-person Chinese summary under 150 characters. Keep concrete details and hedges ("很可能/似乎"); do not invent facts.
+- "entities": string[] — deduplicated entities from all merged memories, 1-8 items.
+- "cueTags": string[] — deduplicated retrieval cues from all merged memories, 2-10 items.
+- "reason": string — brief explanation.
+
+Rules:
+- Output ONLY the JSON object.
+- Keep concrete details (Java, RAG, full-stack, AI) if they are present; do not flatten them into vague wording.
+- If any memory contains a conflicting or time-bound fact that cannot coexist, return merge=false.`
+
+export function episodeMergeMessages(
+  episodes: Array<{ id: string; summary: string; entities: string[]; cueTags: string[] }>,
+): ChatMessage[] {
+  const list = episodes
+    .map((e, i) => `${i + 1}. [${e.id}] ${e.summary}\n   entities: ${e.entities.join(', ')}\n   cues: ${e.cueTags.join(', ')}`)
+    .join('\n')
+  return [
+    { role: 'system', content: EPISODE_MERGE_SYSTEM_PROMPT },
+    { role: 'user', content: `Candidate memories that may overlap:\n${list}` },
   ]
 }

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MemoryDB } from './db.js';
 import { LLMClient } from './llm.js';
-import { encodeMessages, cueMessages, revisionMessages, graphInsertionMessages, rerankMessages, } from './prompts.js';
-import { buildGraphSketch, findRelatedNodes, normalizeNodeName, normalizeRelation, queryRelevanceBoost, isMultiValuedRelation, } from './graph.js';
-import { EpisodeSchema, SemanticFactSchema, RevisionResultSchema, InsertPlanSchema, } from './types.js';
+import { encodeMessages, cueMessages, revisionMessages, graphInsertionMessages, rerankMessages, episodeMergeMessages, } from './prompts.js';
+import { buildGraphSketch, findRelatedNodes, normalizeNodeName, normalizeRelation, queryRelevanceBoost, isMultiValuedRelation, similarEpisodeGroups, } from './graph.js';
+import { EpisodeSchema, SemanticFactSchema, RevisionResultSchema, InsertPlanSchema, EpisodeMergePlanSchema, } from './types.js';
 const EncodeResultSchema = z.object({
     worthRemembering: z.boolean(),
     sceneSummary: z.string().min(1),
@@ -117,6 +117,84 @@ export class BrainMemory {
         this.db.appendAudit(merged.id, merged.version, 'revised', JSON.stringify({ supersedes: target.id, addedDetails: rev.addedDetails, reason: rev.reason }));
         return merged;
     }
+    /**
+     * 把语义重叠的情景记忆合并成一条用户画像记忆。
+     * 先用显式实体/线索低成本预筛，再由 LLM 判定；旧版本归档但审计链保留。
+     */
+    async mergeSimilarEpisodes(sessionId) {
+        const all = this.db.allEpisodes();
+        const superseded = new Set(all.map(e => e.supersedes).filter((s) => !!s));
+        const handled = new Set(all
+            .filter(e => this.db.auditFor(e.id).some(a => a.action === 'merged' && /"kind":"(result|skipped)"/.test(a.content)))
+            .map(e => e.id));
+        const current = all
+            .filter(e => !sessionId || e.sessionId === sessionId)
+            .filter(e => e.status !== 'cold' && !superseded.has(e.id) && !handled.has(e.id));
+        let mergedGroups = 0;
+        const now = Date.now();
+        for (const group of similarEpisodeGroups(current).slice(0, 8)) {
+            if (group.length > 8)
+                continue;
+            const raw = await this.llm.chatJSON(episodeMergeMessages(group.map(e => ({
+                id: e.id, summary: e.sceneSummary, entities: e.entities, cueTags: e.cueTags,
+            }))));
+            const parsed = EpisodeMergePlanSchema.safeParse(raw);
+            if (!parsed.success)
+                continue;
+            if (!parsed.data.merge || !parsed.data.targetId) {
+                for (const ep of group) {
+                    this.db.appendAudit(ep.id, ep.version, 'merged', JSON.stringify({
+                        kind: 'skipped',
+                        with: group.filter(other => other.id !== ep.id).map(other => other.id),
+                        reason: parsed.data.reason,
+                    }));
+                }
+                continue;
+            }
+            const plan = parsed.data;
+            const target = group.find(e => e.id === plan.targetId);
+            if (!target)
+                continue;
+            const ordered = [...group].sort((a, b) => a.createdAt - b.createdAt);
+            let fullContent;
+            for (const ep of ordered) {
+                if (!ep.fullContent)
+                    continue;
+                fullContent = fullContent ? mergeFullContent(fullContent, ep.fullContent) : ep.fullContent;
+            }
+            const merged = {
+                id: randomUUID(),
+                sessionId: target.sessionId,
+                createdAt: now,
+                sceneSummary: plan.mergedSummary,
+                entities: dedupe(plan.entities),
+                cueTags: dedupe(plan.cueTags),
+                baseWeight: round(Math.max(...group.map(e => e.baseWeight))),
+                emotionBias: round(Math.max(...group.map(e => e.emotionBias))),
+                replayCount: Math.max(...group.map(e => e.replayCount)),
+                lastActivate: Math.max(...group.map(e => e.lastActivate)),
+                status: group.every(e => e.status === 'consolidated') ? 'consolidated' : 'active',
+                consolidated: group.every(e => e.consolidated),
+                globalConsolidated: group.every(e => e.globalConsolidated),
+                fullContent,
+                version: Math.max(...group.map(e => e.version)) + 1,
+                supersedes: target.id,
+                worthRemembering: true,
+            };
+            EpisodeSchema.parse(merged);
+            this.db.insertEpisode(merged);
+            for (const ep of group) {
+                if (ep.id !== target.id) {
+                    ep.status = 'cold';
+                    this.db.updateEpisode(ep);
+                }
+                this.db.appendAudit(ep.id, ep.version, 'merged', JSON.stringify({ kind: 'source', into: merged.id, reason: plan.reason }));
+            }
+            this.db.appendAudit(merged.id, merged.version, 'merged', JSON.stringify({ kind: 'result', from: group.map(e => e.id), reason: plan.reason }));
+            mergedGroups += 1;
+        }
+        return mergedGroups;
+    }
     /** v1 核心：线索唤起。图联想优先 → 标签匹配 → 权重排序 */
     async recall(input) {
         const cues = await this.extractCues([{ role: 'user', text: input.text }]);
@@ -129,11 +207,14 @@ export class BrainMemory {
             : this.db.queryByTags(dedupe([...cues.cues, ...cues.entities]));
         // 2. 从命中 episode 的 entities + 用户线索构造种子，做扩散激活
         //    （只用 cues 会命中率低——"复查"不在图里，但"省口腔"/"张明"在）
+        //    排除枢纽节点（如"用户"）：它连接所有属性，当种子会把全图都激活，
+        //    导致问 Java 把奔驰记忆也带出来。
+        const HUB_NODES = new Set(['用户']);
         const graphNodes = new Set([
             ...cues.cues, ...cues.entities,
             ...episodes.flatMap(e => e.entities),
-        ]);
-        const activated = this.spreadActivation(graphNodes, input.sessionId);
+        ].filter(n => !HUB_NODES.has(n)));
+        const activated = this.spreadActivation(graphNodes, input.sessionId, HUB_NODES);
         // 3. 语义图联想：放宽匹配——fact 的 subject/object 命中激活节点，
         //    或 sourceEpisodes 命中相关 episode，都算
         const allFacts = this.db.allFacts(input.sessionId);
@@ -214,6 +295,7 @@ export class BrainMemory {
      * 每个 episode 只看图摘要（有限大小）+ 预筛相关节点，不做全量比较 —— 避免 wiki 图那种 O(N²) 慢法。
      */
     async consolidate(sessionId) {
+        const merged = await this.mergeSimilarEpisodes(sessionId);
         let candidates = this.db.allEpisodes('active')
             .filter(e => this.currentWeight(e) >= 0.5 && !this.isConsolidated(e.id));
         if (sessionId)
@@ -233,7 +315,7 @@ export class BrainMemory {
             this.db.appendAudit(ep.id, ep.replayCount + 1, 'consolidated', `graph insertion: ${result.links} links`);
             migrated += 1;
         }
-        return { migrated, links, conflicts };
+        return { migrated, links, conflicts, merged };
     }
     /**
      * 把一条 episode 插入概念图：图摘要 + 相关节点预筛 → LLM 输出插入计划 → 写边。
@@ -493,7 +575,7 @@ export class BrainMemory {
      * 一个节点可被多条路径激活，取最大值（认知模型中突触强度不简单线性叠加）。
      * 迭代到收敛（所有节点激活变化 < epsilon）或达到 maxIterations。
      */
-    spreadActivation(seeds, sessionId) {
+    spreadActivation(seeds, sessionId, blockers = new Set()) {
         const DECAY = 0.6; // 每跳激活衰减系数
         const THRESHOLD = 0.05; // 低于此激活值不再扩散
         const MAX_ITERATIONS = 4;
@@ -516,6 +598,9 @@ export class BrainMemory {
                 for (const edge of this.db.neighbors(node, sessionId)) {
                     const neighbor = edge.from === node ? edge.to : edge.from;
                     if (seeds.has(neighbor))
+                        continue;
+                    // 枢纽节点不作为中转：否则所有属性通过"用户"互串（Java→用户→奔驰）
+                    if (blockers.has(neighbor))
                         continue;
                     const spread = a * edge.weight * DECAY;
                     if (spread < THRESHOLD)
