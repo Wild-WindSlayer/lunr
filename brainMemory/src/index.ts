@@ -174,9 +174,13 @@ export class BrainMemory {
       .filter(e => !sessionId || e.sessionId === sessionId)
       .filter(e => e.status !== 'cold' && !superseded.has(e.id) && !handled.has(e.id))
 
+    // 按会话分组预筛：语义合并只在同一会话内进行，避免跨会话合并破坏会话隔离
+    const groups = [...new Set(current.map(e => e.sessionId))]
+      .flatMap(session => similarEpisodeGroups(current.filter(e => e.sessionId === session)))
+
     let mergedGroups = 0
     const now = Date.now()
-    for (const group of similarEpisodeGroups(current).slice(0, 8)) {
+    for (const group of groups.slice(0, 8)) {
       if (group.length > 8) continue
 
       const raw = await this.llm.chatJSON<unknown>(episodeMergeMessages(

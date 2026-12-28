@@ -60,12 +60,18 @@
 ### 4. 定时巩固
 
 默认每天凌晨 3 点（本地时间）执行：
-- `consolidate()` — 情景记忆插入概念图
+- `consolidate(sessionId?)` — 先做语义合并，再把情景记忆插入概念图
 - `decay()` — 权重衰减 + 冷归档
 
-每天只跑一次（用日期 key 去重）。也可以对话中输入 `/consolidate` 手动触发。
+每天只跑一次（用日期 key 去重）。也可以对话中输入 `/consolidate`，或在 Web 界面点"巩固记忆"手动触发当前会话。手动触发只处理当前会话，不影响定时任务日期。
 
 **生产化**：队列和上次巩固日期落盘到 `data/worker-state.json`（原子写）。进程重启后自动恢复未编码队列；跨天漏跑时启动即补跑巩固，不需要系统 cron。
+
+### 5. 知识图谱（按会话隔离）
+
+`consolidate()` 把情景记忆写入语义图和事实表；`facts` / `edges` / `conflicts` 都带 `session_id`，不同会话的图互不串扰。Web 界面点"知识图谱"会先巩固当前会话，再拉取该会话的图和 episode 节点。
+
+图里的圆形节点是语义概念，橙色方形节点是情景记忆入口；点节点可以看详情。相似画像记忆会在巩固时自动合并，避免一堆语义重叠的橙色节点。
 
 ## 配置
 
@@ -79,6 +85,7 @@ cp .env.example .env
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
+| `WEB_PORT` | 3090 | Web 服务端口 |
 | `RECENT_TURNS` | 5 | 最近几轮原文塞进上下文（兜底） |
 | `RECALL_MAX_RESULTS` | 10 | 召回记忆条数上限 |
 | `RECALL_MAX_TOKENS` | 1500 | 召回记忆 token 预算 |
@@ -91,15 +98,31 @@ cp .env.example .env
 
 ```bash
 pnpm install
-npm run web
+pnpm web
 ```
 
+`pnpm web` 是 `tsx watch` 模式：改 `src/*.ts` 自动重启后端，改 `public/index.html` 自动刷新浏览器（SSE 推送）。
+
 打开 `http://localhost:3090`。界面功能：
-- 顶部输入框切换会话 ID（不同会话记忆隔离）
+- 顶部下拉框切换会话（不同会话记忆和图都隔离），"默认对话"固定排第一
+- "+ 新对话" 新建会话 ID
 - "清空显示" 只清屏幕，不删数据
-- "巩固记忆" 手动触发 consolidate + decay
+- "巩固记忆" 手动触发当前会话 consolidate + decay
+- "知识图谱" 打开当前会话的图谱（会先巩固）
+- 回复支持 Markdown 渲染
 - Enter 发送，Shift+Enter 换行
 - 每条回复后显示"召回 N 条记忆"提示
+
+主要 API：
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/health` | 健康检查、队列和运行时状态 |
+| `GET /api/sessions` | 会话列表 |
+| `GET /api/history?session=X` | 会话历史 |
+| `GET /api/graph?session=X` | 当前会话的图和 episode 节点 |
+| `POST /api/consolidate` | body 可带 `sessionId`，不带则全局巩固 |
+| `GET /api/hot-reload` | SSE：HTML 变化推送 `reload`，后端重启推送 `ready:<时间戳>` |
 
 ### CLI
 
@@ -141,7 +164,9 @@ chatbot/
 │   ├── memory-worker.ts   # 异步编码队列 + 定时巩固 + 状态落盘
 │   └── logger.ts          # 结构化日志
 ├── public/
-│   └── index.html         # 单页聊天界面
+│   ├── index.html         # 单页聊天界面（图谱 / Markdown / 会话管理）
+│   └── vendor/
+│       └── marked.js      # Markdown 渲染（本地 UMD，无 CDN）
 ├── deploy/
 │   ├── README.md          # 部署指南（PM2 / systemd / Docker）
 │   └── lunr-chatbot.service
@@ -151,4 +176,4 @@ chatbot/
 └── README.md
 ```
 
-依赖 `lunr-memory`（本地 `file:../brainMemory`），不依赖 dsh / Cordis。
+依赖 `lunr-memory`（本地 `file:../brainMemory`），不依赖 dsh / Cordis。`file:` 依赖是安装时快照；改完 `brainMemory` 源码后要在 `chatbot/` 里执行 `pnpm install --force` 刷新副本，再重启 Web 进程。

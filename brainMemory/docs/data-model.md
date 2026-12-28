@@ -31,8 +31,9 @@
 `sessionId` 是一个**字符串标签**，不是引擎创建或管理的对象。它类似网页 AI 的"对话"概念：
 
 - **编码时**：写进 `Episode.sessionId`，标记这条记忆属于哪个对话
+- **巩固时**：写进 `facts` / `edges` / `conflicts` 的 `session_id`，图也按会话隔离
 - **召回时**：
-  - 传了 `sessionId` → 只从该对话的记忆里找（隔离）
+  - 传了 `sessionId` → 只从该对话的记忆和图里找（隔离）
   - 不传 → 跨所有对话找（全局知识）
 
 引擎不创建、不销毁、不维护"当前会话"。宿主（dsh 或你的应用）在开新对话时生成一个新的字符串（如 UUID）传进来，记忆就自动隔离。
@@ -269,10 +270,10 @@ interface BrainMemoryConfig {
 | 表 | 用途 | 关键索引 |
 |---|---|---|
 | `episodes` | 情景记忆条目 | `session_id`、`status`、`base_weight`；排除被 supersede 的用 `NOT EXISTS` 子查询 |
-| `facts` | 语义事实 | `(subject, predicate)` 用于冲突检测 |
-| `edges` | 概念图边 | `from_id`、`to_id` |
+| `facts` | 语义事实 | `session_id`、`(subject, predicate)` 用于冲突检测 |
+| `edges` | 概念图边 | `session_id`；主键 `(session_id, from_id, to_id, relation)` |
 | `audit` | 审计记录 | `episode_id` |
-| `conflicts` | 事实冲突 | `status` |
+| `conflicts` | 事实冲突 | `session_id`、`status` |
 
 所有实体/标签数组用 JSON 字符串存 TEXT 列，配合 SQLite 的 `json_each` 做标签检索。底层是 Node 26 内置 `node:sqlite` 的 `DatabaseSync`，单文件、零依赖。
 
@@ -285,6 +286,7 @@ interface BrainMemoryConfig {
 | `encode()` 应该在用户输入时调用 | ❌ 必须在一轮对话完成（user + assistant 都有）后调用 |
 | `sessionId` 由引擎管理 | ❌ 引擎只当字符串标签，宿主负责生成和隔离 |
 | 传了 `sessionId` 是"创建会话" | ❌ 只是过滤条件，不创建任何东西 |
+| 知识图谱是全局共享的 | ❌ `facts` / `edges` / `conflicts` 都带 `session_id`，按会话隔离 |
 | 重构合并会修改旧记忆 | ❌ 新建版本条目 + `supersedes` 指向旧版，旧版保留在审计链但退出召回池 |
 | 冲突会自动覆盖 | ❌ 记为 `pending` 冲突，必须 `resolveConflict()` 决议 |
 | 冷归档 = 删除 | ❌ 只是 `status='cold'` 退出常规召回，数据还在 |

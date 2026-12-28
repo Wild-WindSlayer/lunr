@@ -178,7 +178,7 @@ Output strict JSON:
 
 Rules:
 - Output ONLY the JSON object.
-- Keep concrete details (Java, RAG, full-stack, AI) if they are present; do not flatten them into vague wording.
+- Preserve concrete details present in the inputs; do not flatten them into vague wording.
 - If any memory contains a conflicting or time-bound fact that cannot coexist, return merge=false.`;
 export function episodeMergeMessages(episodes) {
     const list = episodes

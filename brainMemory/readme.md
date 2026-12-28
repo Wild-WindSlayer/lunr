@@ -232,7 +232,7 @@ w = base × (1 + emotion × k_emotion) × (1 + ln(1 + replay)) × exp(-λ × Δt
 1. **v1 ✅ 完成**：`encode` + `recall` 闭环。情景事件表（SQLite）+ 权重衰减字段 + 标签检索 + LLM 编码器 + 审计表。
 2. **v2 ✅ 完成**：离线巩固任务，自动提炼语义事实，写入语义表；`decay()` 冷归档。
 3. **v3 ✅ 完成**：概念图——图插入模型（图摘要 + 预筛 + LLM 插入计划，新记忆直接接入整体图）+ 扩散激活联想（多轮迭代/衰减/阈值截断）+ 语义事实冲突检测与决议（`conflicts()` / `resolveConflict()`）。
-4. **v4 ⚠️ 部分**：记忆重构合并（`encode()` 自动判断合并，版本链 + 审计 + 旧版本不召回）、摘要+原文分离（`fullContent` / `includeFull` / `getFullContent`）已实现；**多模态线索、程序记忆未做；向量兜底明确不做**（按你的决定，走 BM25F + 扩散激活路线）。
+4. **v4 ⚠️ 部分**：记忆重构合并（`encode()` 自动判断合并，版本链 + 审计 + 旧版本不召回）、巩固期语义合并（相似用户画像先预筛再交 LLM 判定，旧版归档）、摘要+原文分离（`fullContent` / `includeFull` / `getFullContent`）已实现；**多模态线索、程序记忆未做；向量兜底明确不做**（按你的决定，走 BM25F + 扩散激活路线）。
 
 # 公开 API（v1）
 
@@ -258,9 +258,12 @@ const recalled = await memory.recall({
 // 按需展开原文（细节层）
 const fullMessages = memory.getFullContent(episodeId)  // → [{ role, text }, ...]
 
-// 巩固 / 衰减
-await memory.consolidate()
+// 巩固 / 衰减（consolidate 可传 sessionId 限定会话）
+await memory.consolidate('conv-001')
 await memory.decay()
+
+// 记忆全景图（节点+边+当前 episode），供可视化用
+const graph = memory.graph('conv-001')
 
 // 审计
 await memory.history(episodeId)

@@ -25,7 +25,7 @@ export class ChatEngine {
         dbPath: config.memoryDbPath,
         llm: {
           apiKey: config.apiKey, baseURL: config.baseURL, model: config.model,
-          timeoutMs: config.chatTimeoutMs, maxTokens: 2000,
+          timeoutMs: config.chatTimeoutMs, maxTokens: 20000,
         },
       })
       this.worker = new MemoryWorker(this.memory, this.log, config.workerStatePath, config.consolidationHour)
